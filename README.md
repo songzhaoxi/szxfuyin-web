@@ -93,3 +93,5 @@ Cloudflare 控制台 → Workers 和 Pages → `xingliao-server` → 设置 → 
   media_files/media_chunks 会在首次上传时自动创建，旧表留着无害。
 - 找回密码邮件还没接（需要邮件服务配置）；先用注册邮箱+密码保管好，
   管理员可在 D1 控制台重置 `users` 表的 `pass_hash/salt`。
+
+<!-- deploy xingliao -->
