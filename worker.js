@@ -862,8 +862,8 @@ function renderChat(){
     pick.click();
   };
   document.getElementById('bubbleBtn').onclick=function(){
-    var names=BUBBLES.map(function(b,i){return (i+1)+'. '+b[1];}).join('\n');
-    var choice=prompt('选气泡样式，输入编号：\n'+names,'1');
+    var names=BUBBLES.map(function(b,i){return (i+1)+'. '+b[1];}).join('\\n');
+    var choice=prompt('选气泡样式，输入编号：\\n'+names,'1');
     var idx=parseInt(choice,10)-1;
     if(BUBBLES[idx]){state.bubble=BUBBLES[idx][0];localStorage.setItem('xl_bubble',state.bubble);toast('气泡已换成 '+BUBBLES[idx][1]);}
   };
@@ -1162,7 +1162,7 @@ function renderAI(){
     d.className='msg'+(who==='me'?' me':'');
     d.style.marginBottom='12px';
     d.innerHTML='<div class="who">'+(who==='me'?nameHtml(state.me.name,state.me.name_style,0):'<span class="flash">✨ 星语</span>')+'</div>'
-      +'<div class="bubble '+(who==='me'?'b-'+state.bubble:'b-star')+'">'+esc(text).replace(/\n/g,'<br>')+'</div>';
+      +'<div class="bubble '+(who==='me'?'b-'+state.bubble:'b-star')+'">'+esc(text).replace(/\\n/g,'<br>')+'</div>';
     log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);
     return d;
   }
@@ -1190,7 +1190,7 @@ function renderAI(){
       .then(function(r){return r.json().then(function(d){return {status:r.status,d:d};});})
       .then(function(res){
         var c=res.d&&res.d.choices&&res.d.choices[0]&&res.d.choices[0].message&&res.d.choices[0].message.content;
-        if(c){wait.querySelector('.bubble').innerHTML=esc(c).replace(/\n/g,'<br>');
+        if(c){wait.querySelector('.bubble').innerHTML=esc(c).replace(/\\n/g,'<br>');
           aiHistory.push({role:'assistant',content:c});window.scrollTo(0,document.body.scrollHeight);}
         else if(res.status===401){wait.querySelector('.bubble').textContent='Key 不对，检查一下重新粘贴。';}
         else attempt(i+1);
