@@ -170,7 +170,7 @@ async function handleLogin(request, env) {
 async function handleProfile(request, env, user) {
   const body = await readJson(request);
   const name = cleanName(body.name, user.name);
-  const bio = String(body.bio || "").slice(0, 120);
+  const bio = body.bio!==undefined ? String(body.bio||"").slice(0,120) : (user.bio||"");
   const bubble = String(body.bubble || user.bubble || "star").slice(0, 30);
   const nameStyle = String(body.name_style || user.name_style || "rainbow").slice(0, 30);
   const avatarKey = body.avatar_key ? String(body.avatar_key).slice(0, 300) : user.avatar_key;
@@ -696,6 +696,20 @@ export default {
       if (path === "/api/rooms" && request.method === "GET") return handleRooms(env, user);
       if (path === "/api/rooms" && request.method === "POST") return handleCreateRoom(request, env, user);
       if (path === "/api/rooms/join" && request.method === "POST") return handleJoinRoom(request, env, user);
+      const memMatch = /^\/api\/rooms\/(\d+)\/members$/.exec(path);
+      if (memMatch && request.method === "GET") {
+        const rid = parseInt(memMatch[1], 10);
+        const mine = await env.DB.prepare("SELECT 1 AS ok FROM room_members WHERE room_id=? AND user_id=?").bind(rid, user.id).first();
+        if (!mine) return err("你不在这个聊天室", 403);
+        const rows = await env.DB.prepare(
+          "SELECT u.id,u.name,u.xingyu_no,u.avatar_key,u.name_style,u.xp,u.title FROM room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=? ORDER BY m.joined_at ASC"
+        ).bind(rid).all();
+        return json({ ok: true, members: (rows.results || []).map(u => ({
+          id: u.id, name: u.name, xingyu_no: u.xingyu_no,
+          avatar_url: u.avatar_key ? "/media/" + u.avatar_key : null,
+          name_style: u.name_style, level: levelOf(u.xp || 0), title: u.title || "",
+        })) });
+      }
       const msgMatch = /^\/api\/rooms\/(\d+)\/messages$/.exec(path);
       if (msgMatch && request.method === "GET") {
         return handleMessages(env, user, parseInt(msgMatch[1], 10),
@@ -887,6 +901,17 @@ h1{font-size:30px;text-align:center;margin:26px 0 4px;letter-spacing:2px;text-sh
 .qr{display:block;margin:12px auto;background:#fff;padding:10px;border-radius:16px;width:200px;height:200px;box-shadow:0 0 24px rgba(245,196,81,.5)}
 .toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:rgba(6,10,32,.94);border:1px solid rgba(245,196,81,.6);color:#fff;padding:11px 18px;border-radius:999px;font-size:14px;z-index:99;display:none;max-width:92vw;text-align:center;box-shadow:0 8px 26px rgba(0,0,0,.5)}
 select.field option{color:#111}
+.bubgrid{display:grid;grid-template-columns:1fr 1fr;gap:18px 14px}
+.bubcard{background:transparent;color:#eaf0ff;text-align:left;padding:6px 2px 2px;border-radius:18px;position:relative}
+.bubcard.sel{outline:2px solid #f5c451;background:rgba(245,196,81,.08);box-shadow:0 0 22px rgba(245,196,81,.35)}
+.bubprev{position:relative;display:inline-block;padding:13px 18px;border-radius:20px;font-size:15px;font-weight:700;min-width:118px;text-align:center;margin:14px 0 10px}
+.bubdeco{position:absolute;top:-24px;right:-6px;font-size:30px;filter:drop-shadow(0 0 10px rgba(255,230,160,.95));pointer-events:none}
+.bubname{font-weight:800;font-size:15px}
+.bubverse{color:#2ee6c8;font-size:12.5px;line-height:1.55;margin-top:3px}
+.bubstate{color:#ffd76a;font-size:12.5px;font-weight:800;margin-top:2px}
+.bubnote{color:#a9baf0;font-size:13px;line-height:1.6;margin-bottom:16px}
+.bubble .bubdeco{top:-22px;font-size:25px}
+
 </style></head><body>
 <div class="toast" id="toast"></div>
 <div class="wrap" id="app"><h1>✨ 星聊</h1><div class="sub">星语服务器版 · 正在打开…</div><div class="card"><div class="small">如果一直停在这里，请刷新一次；还不行就换浏览器打开 xingliao.szxfuyin.com</div></div></div>
@@ -894,7 +919,12 @@ select.field option{color:#111}
 <script>
 var store={get:function(k){try{return localStorage.getItem(k);}catch(e){return null;}},set:function(k,v){try{localStorage.setItem(k,v);}catch(e){}},remove:function(k){try{localStorage.removeItem(k);}catch(e){}}};
 var state={token:store.get('xl_token')||'',me:null,tab:'rooms',room:null,lastMsgId:0,pollTimer:null,recorder:null,recChunks:[],bubble:store.get('xl_bubble')||'star',speak:store.get('xl_speak')==='1',color:store.get('xl_color')||'',call:null,pc:null,callTimer:null,seenIce:{}};
-var BUBBLES=[['star','✨ 星空'],['gold','👑 金色皇冠'],['rainbow','🌈 彩虹流光'],['angel','🪽 天使守护'],['ark','🌈 挪亚方舟'],['manger','⭐ 伯利恒之星'],['dove','🕊️ 鸽子橄榄枝'],['jerusalem','🏙️ 新耶路撒冷'],['fire','🔥 火焰'],['ice','❄️ 冰霜'],['rose','🌹 玫瑰']];
+var BUBBLES=[["angel", "👼", "天使守护", "诗篇 91:11 · 他要为你吩咐他的使者", 0, "linear-gradient(135deg,#ffffff,#c9e7ff)", "#274b73", "👼"], ["manger", "🌟", "伯利恒之星", "马太福音 2:2 · 我们看见他的星", 0, "linear-gradient(135deg,#1c2a6b,#4a2a8a)", "#ffe9a8", "🌟"], ["michael", "⚔️", "天使长米迦勒", "但以理书 12:1 · 大君米迦勒站起来", 200, "linear-gradient(135deg,#ffdf8a,#f5a623)", "#2a1c00", "👼"], ["gabriel", "🎺", "加百列报喜", "路加福音 1:28 · 蒙大恩的女子", 180, "linear-gradient(135deg,#ffe3f2,#c9b8ff)", "#4a245e", "👼"], ["ark", "🌈", "挪亚方舟", "创世记 9:13 · 我把虹放在云彩中", 120, "linear-gradient(135deg,#0f4c81,#38b2ac)", "#ffffff", "🌈"], ["tablets", "📜", "摩西十诫", "出埃及记 20:3 · 除了我以外不可有别的神", 150, "linear-gradient(135deg,#5a4632,#a9825a)", "#fff7e0", "📜"], ["dove", "🕊️", "鸽子橄榄枝", "创世记 8:11 · 鸽子叼着橄榄叶子", 90, "linear-gradient(135deg,#134e3e,#2e8b6e)", "#ffffff", "🕊️"], ["jerusalem", "🏙️", "新耶路撒冷", "启示录 21:2 · 圣城从天而降", 220, "linear-gradient(135deg,#ffdf8a,#ffd700,#fff3b0)", "#3a2400", "👑"], ["loaves", "🍞", "五饼二鱼", "约翰福音 6:11 · 耶稣拿起饼来祝谢了", 110, "linear-gradient(135deg,#8a5a2b,#d9a441)", "#fff7e0", "🐟"], ["shepherd", "🐑", "好牧人", "约翰福音 10:11 · 我是好牧人", 100, "linear-gradient(135deg,#1e5c3a,#57b06a)", "#ffffff", "🐑"], ["bush", "🔥", "燃烧荆棘", "出埃及记 3:2 · 荆棘被火烧着却没有烧毁", 160, "linear-gradient(135deg,#7a1600,#ff7b00)", "#ffffff", "🔥"], ["redsea", "🌊", "红海分开", "出埃及记 14:21 · 海水便分开了", 170, "linear-gradient(135deg,#073763,#1f8ac0)", "#ffffff", "🌊"], ["lion", "🦁", "犹大狮子", "启示录 5:5 · 犹大支派中的狮子", 190, "linear-gradient(135deg,#8a4b00,#e8a020)", "#fff7e0", "🦁"], ["tomb", "🌅", "空坟墓", "马太福音 28:6 · 他不在这里已经复活了", 140, "linear-gradient(135deg,#f6c177,#eb6f92)", "#3a1020", "🌅"], ["flame", "🕯️", "圣灵火焰", "使徒行传 2:3 · 有舌头如火焰显现", 150, "linear-gradient(135deg,#5c0a0a,#e33e1f)", "#ffe9a8", "🔥"], ["vine", "🍇", "葡萄藤", "约翰福音 15:5 · 我是葡萄树你们是枝子", 95, "linear-gradient(135deg,#3d145e,#7b2d8b)", "#ffe3f2", "🍇"], ["tree", "🌳", "生命树", "启示录 22:2 · 生命树的叶子医治万民", 130, "linear-gradient(135deg,#0d4d2e,#37a05a)", "#ffffff", "🌳"], ["lamb", "🐑", "神的羔羊", "约翰福音 1:29 · 看哪神的羔羊", 125, "linear-gradient(135deg,#ffffff,#ffe9d6)", "#6b4a2a", "🐑"], ["cross", "✝️", "十字架", "加拉太书 6:14 · 只夸我们主耶稣的十字架", 0, "linear-gradient(135deg,#3a2410,#8a5a2b)", "#ffe9a8", "✝️"], ["crown", "👑", "生命冠冕", "雅各书 1:12 · 必得生命的冠冕", 210, "linear-gradient(135deg,#ffe082,#f5a623)", "#2a1c00", "👑"], ["armor", "🛡️", "全副军装", "以弗所书 6:11 · 要穿戴神所赐的全副军装", 180, "linear-gradient(135deg,#263238,#607d8b)", "#ffffff", "🛡️"], ["harp", "🎵", "大卫竖琴", "诗篇 150:3 · 用角声赞美他", 105, "linear-gradient(135deg,#4a2a6b,#9b5de5)", "#ffffff", "🎵"], ["rainbow", "🌈", "彩虹之约", "创世记 9:16 · 虹必现在云彩中", 85, "linear-gradient(120deg,#ff5f6d,#ffc371,#7CFC9B,#4fc3f7,#b388ff)", "#10142e", "🌈"], ["star", "✨", "星空", "诗篇 19:1 · 诸天述说神的荣耀", 0, "linear-gradient(135deg,#27409e,#4a2a8a)", "#ffffff", "✨"], ["gold", "👑", "金色皇冠", "诗篇 21:3 · 你把金冠冕戴在他头上", 60, "linear-gradient(135deg,#ffdf8a,#f5b93f,#e8930c)", "#2a1c00", "👑"], ["fire", "🔥", "火焰", "希伯来书 12:29 · 我们的神乃是烈火", 70, "linear-gradient(135deg,#7a1600,#ff7b00)", "#ffffff", "🔥"], ["ice", "❄️", "冰霜", "诗篇 147:16 · 他降雪如羊毛", 70, "linear-gradient(135deg,#0b3556,#4fc3f7)", "#ffffff", "❄️"], ["rose", "🌹", "沙仑玫瑰", "雅歌 2:1 · 我是沙仑的玫瑰花", 80, "linear-gradient(135deg,#6d1039,#ff7ab6)", "#ffffff", "🌹"], ["lily", "🌸", "野地百合", "马太福音 6:28 · 野地里的百合花", 75, "linear-gradient(135deg,#fff0f6,#ffb3d9)", "#6d1039", "🌸"], ["olive", "🫒", "橄榄山", "撒迦利亚书 14:4 · 他的脚必站在橄榄山上", 90, "linear-gradient(135deg,#334d1e,#7a9a3a)", "#ffffff", "🫒"], ["jordan", "💧", "约旦河", "约书亚记 3:17 · 祭司在约旦河中站定", 95, "linear-gradient(135deg,#0a3d62,#3c9ad9)", "#ffffff", "💧"], ["manna", "🍯", "吗哪甘甜", "出埃及记 16:31 · 滋味如同搀蜜的薄饼", 85, "linear-gradient(135deg,#c98a1b,#f2c94c)", "#3a2400", "🍯"], ["pillar", "☁️", "云柱火柱", "出埃及记 13:21 · 日间云柱夜间火柱", 165, "linear-gradient(135deg,#37474f,#ff8f00)", "#ffffff", "☁️"], ["trumpet", "📯", "号角响起", "帖撒罗尼迦前书 4:16 · 神的号要吹响", 155, "linear-gradient(135deg,#6a1b4d,#c2185b)", "#ffe3f2", "📯"], ["wings", "🪽", "天使翅膀", "诗篇 91:4 · 他要用自己的翎毛遮蔽你", 145, "linear-gradient(135deg,#e3f2fd,#90caf9)", "#274b73", "🪽"], ["cherub", "😇", "基路伯", "创世记 3:24 · 安设基路伯把守道路", 175, "linear-gradient(135deg,#fff8e1,#ffd54f)", "#5a3a00", "😇"], ["seraph", "🌞", "撒拉弗", "以赛亚书 6:2 · 上面有撒拉弗侍立", 185, "linear-gradient(135deg,#bf360c,#ffab00)", "#ffffff", "🌞"], ["eden", "🌺", "伊甸园", "创世记 2:8 · 耶和华神在东边的伊甸立了一个园子", 135, "linear-gradient(135deg,#14532d,#4ade80)", "#062e16", "🌺"], ["bethlehem", "🏠", "伯利恒马槽", "路加福音 2:7 · 把他放在马槽里", 115, "linear-gradient(135deg,#4e342e,#a1887f)", "#fff7e0", "⭐"], ["galilee", "⛵", "加利利海", "马太福音 4:18 · 耶稣在加利利海边行走", 100, "linear-gradient(135deg,#01579b,#29b6f6)", "#ffffff", "⛵"], ["zion", "⛰️", "锡安山", "诗篇 48:2 · 锡安山居高华美", 120, "linear-gradient(135deg,#3e2723,#8d6e63)", "#ffe9a8", "⛰️"], ["glory", "💫", "荣耀之光", "以赛亚书 60:1 · 耶和华的荣耀发现照耀你", 230, "linear-gradient(135deg,#fff9c4,#ffd700,#ff8f00)", "#3a2400", "💫"]];
+function bubbleInfo(id){for(var i=0;i<BUBBLES.length;i++)if(BUBBLES[i][0]===id)return BUBBLES[i];return BUBBLES[0];}
+function bubbleStyle(id){var b=bubbleInfo(id);return 'background:'+b[5]+';color:'+b[6]+';box-shadow:0 0 18px rgba(245,196,81,.55),inset 0 1px 0 rgba(255,255,255,.5)';}
+function ownedBubbles(){try{return JSON.parse(store.get('xl_bubbles_owned')||'["angel","manger","cross","star"]');}catch(e){return ['angel','manger','cross','star'];}}
+function starCoins(){var c=parseInt(store.get('xl_coins')||'260',10);return isNaN(c)?260:c;}
+
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function toast(t){var el=document.getElementById('toast');el.textContent=t;el.style.display='block';setTimeout(function(){el.style.display='none';},2600);}
 function api(path,opts){
@@ -1037,7 +1067,7 @@ function msgHtml(m){
   else if(m.type==='location'){var loc={};try{loc=JSON.parse(m.content);}catch(e){}
     body='<div class="loccard">📍 <b>'+esc(loc.name||'位置共享')+'</b><div class="small" style="text-align:left">'+esc(loc.lat||'')+', '+esc(loc.lng||'')+'</div>'
     +'<a style="color:#f5c451" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(loc.lat||'')+'&mlon='+encodeURIComponent(loc.lng||'')+'#map=16/'+encodeURIComponent(loc.lat||'')+'/'+encodeURIComponent(loc.lng||'')+'">打开地图</a></div>';}
-  else body='<span class="bubble b-'+esc(m.bubble||'star')+'"'+(m.color?' style="color:'+esc(m.color)+'"':'')+'>'+esc(m.content)+'</span>';
+  else{var bi=bubbleInfo(m.bubble||'angel');body='<span class="bubble b-'+esc(bi[0])+'" style="'+bubbleStyle(bi[0])+(m.color?';color:'+esc(m.color):'')+'"><span class="bubdeco">'+bi[7]+'</span>'+esc(m.content)+'</span>';}
   var ops=m.recalled?'':'<div class="ops"><button class="opbtn" data-op="'+m.id+'">··· 操作</button>'
     +(m.type==='text'?'<button class="speaklbl" data-speak="'+esc(m.content)+'">🔊 语音播报</button>':'')
     +((me)?'<button class="link" data-recall="'+m.id+'">撤回</button>':'')+'</div>';
@@ -1071,7 +1101,25 @@ function renderChat(){
   };
   document.getElementById('sendBtn').onclick=sendText;
   document.getElementById('msgInput').onkeydown=function(e){if(e.key==='Enter')sendText();};
-  document.getElementById('membersBtn').onclick=function(){toast((r.member_count||1)+' 位成员 · 邀请码 '+r.invite_code+'，发给家人朋友加入');};
+  document.getElementById('membersBtn').onclick=function(){
+    var box=document.getElementById('moreBox');
+    box.innerHTML='<div class="panel"><div class="phead"><button class="pill gold" id="memBack">‹ 返回</button>'
+    +'<span class="pt">成员</span><span class="ps">邀请码 '+esc(r.invite_code)+'</span>'
+    +'<button class="pill red" id="memClose">✕ 关闭</button></div><div id="memList">加载中…</div></div>';
+    window.scrollTo(0,document.body.scrollHeight);
+    var close=function(){box.innerHTML='';};
+    document.getElementById('memBack').onclick=close;
+    document.getElementById('memClose').onclick=close;
+    api('/api/rooms/'+r.id+'/members').then(function(d){
+      var el=document.getElementById('memList');if(!el)return;
+      el.innerHTML=d.members.map(function(u){
+        return '<div class="room"><button data-profile="'+u.id+'" style="background:none;padding:0">'+avatarHtml(u.avatar_url,u.name)+'</button>'
+        +'<div class="meta"><div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">'+badgeRow(u.title,u.level)+nameHtml(u.name,u.name_style,0)+'</div>'
+        +'<div class="last">星语号 '+esc(u.xingyu_no)+'</div></div></div>';
+      }).join('');
+      bindProfiles(el);
+    }).catch(function(e){toast(e.message);});
+  };
   document.getElementById('plusBtn').onclick=function(){
     var box=document.getElementById('moreBox');
     if(box.innerHTML){box.innerHTML='';return;}
@@ -1120,10 +1168,40 @@ function renderChat(){
     };});
   };
   document.getElementById('bubbleBtn').onclick=function(){
-    var names=BUBBLES.map(function(b,i){return (i+1)+'. '+b[1];}).join('\\n');
-    var choice=prompt('选气泡样式，输入编号：\\n'+names,'1');
-    var idx=parseInt(choice,10)-1;
-    if(BUBBLES[idx]){state.bubble=BUBBLES[idx][0];store.set('xl_bubble',state.bubble);toast('气泡已换成 '+BUBBLES[idx][1]);}
+    var box=document.getElementById('moreBox');
+    if(box.innerHTML){box.innerHTML='';return;}
+    var cur=bubbleInfo(state.bubble),owned=ownedBubbles(),coins=starCoins();
+    box.innerHTML='<div class="panel"><div class="phead"><button class="pill gold" id="bubBack">‹ 返回</button>'
+    +'<span class="pt">🫧 气泡样式（42 款）</span><span class="ps">当前：'+esc(cur[2])+' · 星币 '+coins+'</span>'
+    +'<button class="pill red" id="bubClose">✕ 关闭</button></div>'
+    +'<div class="bubnote">圣经人物天使系列在最前，点一款就换上；点上方「‹ 返回」或「✕ 关闭」收起面板</div>'
+    +'<div class="bubgrid">'
+    +BUBBLES.map(function(b){
+      var isCur=state.bubble===b[0],isOwned=owned.indexOf(b[0])>=0||b[4]===0;
+      var st=isCur?'· 使用中':(isOwned?'· 已拥有':'· '+b[4]+' 星币解锁');
+      return '<button class="bubcard'+(isCur?' sel':'')+'" data-bubble="'+b[0]+'">'
+      +'<span class="bubprev" style="'+bubbleStyle(b[0])+'"><span class="bubdeco">'+b[7]+'</span>平安喜乐</span>'
+      +'<div class="bubname">'+b[1]+' '+esc(b[2])+'</div>'
+      +'<div class="bubverse">'+esc(b[3])+'</div>'
+      +'<div class="bubstate">'+st+'</div></button>';
+    }).join('')
+    +'</div></div>';
+    window.scrollTo(0,document.body.scrollHeight);
+    var close=function(){box.innerHTML='';};
+    document.getElementById('bubBack').onclick=close;
+    document.getElementById('bubClose').onclick=close;
+    box.querySelectorAll('[data-bubble]').forEach(function(btn){btn.onclick=function(){
+      var id=btn.getAttribute('data-bubble'),b=bubbleInfo(id),own=ownedBubbles();
+      if(own.indexOf(id)<0&&b[4]>0){
+        var c=starCoins();
+        if(c<b[4]){toast('星币不够：需要 '+b[4]+'，你有 '+c+'，多聊天发朋友圈赚星币');return;}
+        store.set('xl_coins',String(c-b[4]));own.push(id);store.set('xl_bubbles_owned',JSON.stringify(own));
+        toast('已解锁 '+b[2]);
+      }
+      state.bubble=id;store.set('xl_bubble',id);
+      api('/api/profile',{method:'POST',body:{bubble:id}}).catch(function(){});
+      toast('气泡已换成 '+b[2]+'，发消息看看');close();
+    };});
   };
   document.getElementById('voiceBtn').onclick=toggleVoice;
   document.getElementById('emojiBtn').onclick=function(){showEmoji(function(e,stk){sendEmoji(e,stk);});};
@@ -1151,7 +1229,32 @@ function loadMessages(first){
     log.querySelectorAll('[data-speak]').forEach(function(b){b.onclick=function(){
       if(window.speechSynthesis){speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(b.getAttribute('data-speak'));u.lang='zh-CN';speechSynthesis.speak(u);}
     };});
-    log.querySelectorAll('[data-op]').forEach(function(b){b.onclick=function(){toast('长按消息可复制；自己的消息可撤回');};});
+    log.querySelectorAll('[data-op]').forEach(function(b){b.onclick=function(){
+      var msgEl=b.closest('.msg');
+      var bub=msgEl?msgEl.querySelector('.bubble'):null;
+      var media=msgEl?msgEl.querySelector('img,video,audio'):null;
+      var box=document.getElementById('moreBox');
+      box.innerHTML='<div class="panel"><div class="phead"><button class="pill gold" id="opBack">‹ 返回</button>'
+      +'<span class="pt">消息操作</span><span class="ps"></span><button class="pill red" id="opClose">✕ 关闭</button></div>'
+      +'<div class="moregrid">'
+      +(bub?'<button id="opCopy"><span class="mi">📋</span>复制</button><button id="opSpeak"><span class="mi gold">🔊</span>语音播报</button>':'')
+      +(media?'<button id="opDl"><span class="mi">⬇️</span>下载保存</button><button id="opOpen"><span class="mi">🔍</span>打开大图</button>':'')
+      +'<button id="opFwd"><span class="mi">↪️</span>转发提示</button>'
+      +'</div></div>';
+      window.scrollTo(0,document.body.scrollHeight);
+      var close=function(){box.innerHTML='';};
+      document.getElementById('opBack').onclick=close;
+      document.getElementById('opClose').onclick=close;
+      var cp=document.getElementById('opCopy');
+      if(cp)cp.onclick=function(){if(navigator.clipboard)navigator.clipboard.writeText(bub.textContent);toast('已复制');close();};
+      var sp=document.getElementById('opSpeak');
+      if(sp)sp.onclick=function(){if(window.speechSynthesis){speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(bub.textContent);u.lang='zh-CN';speechSynthesis.speak(u);}close();};
+      var dl=document.getElementById('opDl');
+      if(dl)dl.onclick=function(){var a=document.createElement('a');a.href=media.src;a.download='';document.body.appendChild(a);a.click();a.remove();close();};
+      var op=document.getElementById('opOpen');
+      if(op)op.onclick=function(){window.open(media.src);close();};
+      document.getElementById('opFwd').onclick=function(){toast('复制后到其他聊天粘贴转发');close();};
+    };});
     var recalls=log.querySelectorAll('[data-recall]');
     for(var i=0;i<recalls.length;i++){recalls[i].onclick=function(){
       var id=this.getAttribute('data-recall');
@@ -1391,7 +1494,7 @@ function renderMe(){
       return '<span class="badge'+(b.lit?'':' dim')+'">'+b.icon+' '+esc(b.name)+'</span>';
     }).join('');
     var bubbleOpts=BUBBLES.map(function(b){
-      return '<option value="'+b[0]+'"'+(state.bubble===b[0]?' selected':'')+'>'+b[1]+'</option>';
+      return '<option value="'+b[0]+'"'+(state.bubble===b[0]?' selected':'')+'>'+b[1]+' '+b[2]+'</option>';
     }).join('');
     document.getElementById('app').innerHTML=
     '<div class="topbar"><div class="title">👑 我</div></div>'
@@ -1477,7 +1580,7 @@ function renderAI(){
     d.className='msg'+(who==='me'?' me':'');
     d.style.marginBottom='12px';
     d.innerHTML='<div class="who">'+(who==='me'?nameHtml(state.me.name,state.me.name_style,0):'<span class="flash">✨ 星语</span>')+'</div>'
-      +'<div class="bubble '+(who==='me'?'b-'+state.bubble:'b-star')+'">'+esc(text).replace(/\\n/g,'<br>')+'</div>';
+      +'<div class="bubble" style="'+bubbleStyle(who==='me'?state.bubble:'star')+'">'+esc(text).replace(/\\n/g,'<br>')+'</div>';
     log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);
     return d;
   }
@@ -1525,14 +1628,15 @@ var STICKERS=['🪽','👼','🕊️','🌈','⭐','👑','🔥','💎','⛵','�
 function showEmoji(cb){
   var box=document.getElementById('emojiBox')||document.getElementById('postUp');
   if(!box)return;
-  box.innerHTML='<div class="panel"><div class="small" style="text-align:left">表情</div>'
+  box.innerHTML='<div class="panel"><div class="phead"><span class="pt">😊 表情包</span><span class="ps">动态贴纸点发送</span></div><div class="small" style="text-align:left">表情</div>'
   +EMOJIS.map(function(e){return '<button class="emoji" data-e="'+e+'">'+e+'</button>';}).join('')
   +'<div class="small" style="text-align:left">动态贴纸（点发送大贴纸）</div>'
   +STICKERS.map(function(e){return '<button class="emoji" data-s="'+e+'">'+e+'</button>';}).join('')
-  +'<div><button class="pill" id="emojiClose">关闭</button></div></div>';
+  +'<div style="margin-top:10px"><button class="pill gold" id="emojiBack">‹ 返回</button> <button class="pill red" id="emojiClose">✕ 关闭</button></div></div>';
   box.querySelectorAll('[data-e]').forEach(function(b){b.onclick=function(){cb(b.getAttribute('data-e'),false);};});
   box.querySelectorAll('[data-s]').forEach(function(b){b.onclick=function(){cb(b.getAttribute('data-s'),true);box.innerHTML='';};});
   document.getElementById('emojiClose').onclick=function(){box.innerHTML='';};
+  var eb=document.getElementById('emojiBack');if(eb)eb.onclick=function(){box.innerHTML='';};
 }
 function sendEmoji(e,sticker){
   if(sticker){api('/api/rooms/'+state.room.id+'/messages',{method:'POST',body:{type:'sticker',content:e,bubble:state.bubble}})
