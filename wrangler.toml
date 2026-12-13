@@ -1,0 +1,25 @@
+# 星聊服务器版 — Cloudflare Worker 配置
+# 部署前把 database_id 换成你建 D1 时返回的 ID（见 README）
+
+name = "xingliao-server"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# D1 数据库绑定（账号/聊天室/消息/朋友圈/媒体分片，全部存这里）
+[[d1_databases]]
+binding = "DB"
+database_name = "xingliao-db"
+database_id = "ff89f0ce-c46e-4bab-9f2c-bb46eab70852"
+
+# 免费方案：不用 R2（不开通订阅、不绑卡）。图片/语音/视频分片存 D1 的 media_chunks 表，
+# 所以只绑 DB 一个。D1 免费总量 5GB，长视频压缩后存，容量有限。
+
+# 自定义域名 xingliao.szxfuyin.com：
+# 方式一（推荐）：Cloudflare 控制台 → Workers → xingliao-server → 设置 → 域和路由 → 添加自定义域
+# 方式二：取消下面注释后 wrangler deploy（要求 szxfuyin.com 已在此 Cloudflare 账号）
+[[routes]]
+pattern = "xingliao.szxfuyin.com"
+custom_domain = true
+
+[vars]
+APP_NAME = "星聊"
