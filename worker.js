@@ -75,6 +75,9 @@ function publicUser(u) {
     id: u.id, name: u.name, xingyu_no: u.xingyu_no,
     avatar_url: u.avatar_key ? "/media/" + u.avatar_key : null,
     bio: u.bio || "", bubble: u.bubble || "star",
+    cover_url: u.cover_key ? "/media/" + u.cover_key : null, cover_type: u.cover_type || null,
+    gender: u.gender || "", birthday: u.birthday || "", city: u.city || "", region: u.region || "",
+    vehicle: u.vehicle || "", title: u.title || "",
     name_style: u.name_style || "rainbow",
     xp: u.xp || 0, level: levelOf(u.xp || 0),
     created_at: u.created_at,
@@ -93,6 +96,33 @@ function cleanName(s, fallback) {
   const v = String(s || "").trim().slice(0, 30);
   return v || fallback;
 }
+
+
+// ---------- 自动建表/补字段（兼容旧库） ----------
+let schemaReady=false;
+async function ensureSchema(env){
+  if(schemaReady)return;
+  const cols=[["users","cover_key TEXT"],["users","cover_type TEXT"],["users","gender TEXT"],["users","birthday TEXT"],
+  ["users","city TEXT"],["users","region TEXT"],["users","vehicle TEXT"],["users","title TEXT"],
+  ["rooms","kind TEXT DEFAULT 'group'"],["rooms","dm_key TEXT"],
+  ["messages","color TEXT"],["posts","color TEXT"],["posts","voice_key TEXT"],
+  ["post_comments","media_key TEXT"],["post_comments","media_type TEXT"],["post_comments","color TEXT"],["post_comments","voice_key TEXT"]];
+  for(const [t,c] of cols){try{await env.DB.prepare("ALTER TABLE "+t+" ADD COLUMN "+c).run();}catch(e){}}
+  const tables=[
+  "CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, caller_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'video', status TEXT NOT NULL DEFAULT 'ringing', offer TEXT, answer TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS call_ice (id INTEGER PRIMARY KEY AUTOINCREMENT, call_id INTEGER NOT NULL, user_id INTEGER NOT NULL, candidate TEXT NOT NULL, created_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT '短视频', media_key TEXT, media_mime TEXT, source TEXT NOT NULL DEFAULT 'upload', external_id TEXT UNIQUE, embed_url TEXT, created_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS video_likes (video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(video_id,user_id))",
+  "CREATE TABLE IF NOT EXISTS video_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)"];
+  for(const t of tables){try{await env.DB.prepare(t).run();}catch(e){}}
+  schemaReady=true;
+}
+function zodiac(b){if(!b)return "";const m=parseInt(b.slice(5,7),10),d=parseInt(b.slice(8,10),10);if(!m||!d)return "";
+ const z=[["摩羯座",19],["水瓶座",18],["双鱼座",20],["白羊座",19],["金牛座",20],["双子座",21],["巨蟹座",22],["狮子座",22],["处女座",22],["天秤座",23],["天蝎座",22],["射手座",21],["摩羯座",31]];
+ return d<z[m-1][1]?z[m-1][0]:z[m][0];}
+function ageOf(b){if(!b)return null;const t=new Date(),y=parseInt(b.slice(0,4),10),m=parseInt(b.slice(5,7),10),d=parseInt(b.slice(8,10),10);
+ let a=t.getFullYear()-y;if(t.getMonth()+1<m||(t.getMonth()+1===m&&t.getDate()<d))a--;return a>=0?a:null;}
 
 // ---------- 账号 ----------
 async function handleRegister(request, env) {
@@ -144,9 +174,12 @@ async function handleProfile(request, env, user) {
   const bubble = String(body.bubble || user.bubble || "star").slice(0, 30);
   const nameStyle = String(body.name_style || user.name_style || "rainbow").slice(0, 30);
   const avatarKey = body.avatar_key ? String(body.avatar_key).slice(0, 300) : user.avatar_key;
+  const coverKey = body.cover_key ? String(body.cover_key).slice(0,300) : user.cover_key;
+  const coverType = body.cover_type ? String(body.cover_type).slice(0,20) : user.cover_type;
+  const f=(k,max)=>body[k]!==undefined?String(body[k]||"").slice(0,max):(user[k]||"");
   await env.DB.prepare(
-    "UPDATE users SET name = ?, bio = ?, bubble = ?, name_style = ?, avatar_key = ? WHERE id = ?"
-  ).bind(name, bio, bubble, nameStyle, avatarKey, user.id).run();
+    "UPDATE users SET name=?,bio=?,bubble=?,name_style=?,avatar_key=?,cover_key=?,cover_type=?,gender=?,birthday=?,city=?,region=?,vehicle=?,title=? WHERE id=?"
+  ).bind(name,bio,bubble,nameStyle,avatarKey,coverKey,coverType,f("gender",10),f("birthday",10),f("city",30),f("region",30),f("vehicle",30),f("title",30),user.id).run();
   const fresh = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
   return json({ ok: true, user: publicUser(fresh) });
 }
@@ -161,7 +194,7 @@ async function handleUserProfile(env, userId) {
   ).bind(userId, userId, userId).first();
   const out = publicUser(u);
   out.stats = counts;
-  out.badges = badgesOf(out.level, counts);
+  out.badges = badgesOf(out.level, counts); out.age=ageOf(out.birthday); out.zodiac=zodiac(out.birthday);
   return json({ ok: true, user: out });
 }
 
@@ -279,7 +312,7 @@ async function handleMessages(env, user, roomId, afterId) {
     type: m.type, content: m.recalled ? "" : m.content,
     media_url: (!m.recalled && m.media_key) ? "/media/" + m.media_key : null,
     media_mime: m.media_mime, media_size: m.media_size, duration: m.duration,
-    bubble: m.bubble, recalled: !!m.recalled, created_at: m.created_at,
+    bubble: m.bubble, color: m.color||'', recalled: !!m.recalled, created_at: m.created_at,
   }));
   return json({ ok: true, messages: messages });
 }
@@ -287,21 +320,19 @@ async function handleMessages(env, user, roomId, afterId) {
 async function handleSendMessage(request, env, user, roomId) {
   if (!(await requireMember(env, roomId, user.id))) return err("你不在这个聊天室", 403);
   const body = await readJson(request);
-  const type = ["text", "image", "video", "voice"].indexOf(body.type) >= 0 ? body.type : "text";
+  const type = ["text","image","video","voice","location","sticker"].indexOf(body.type)>=0?body.type:"text";
   const content = String(body.content || "").slice(0, 4000);
   if (type === "text" && !content.trim()) return err("消息不能为空");
-  if (type !== "text" && !body.media_key) return err("媒体还没上传完");
+  if (["image","video","voice"].indexOf(type)>=0 && !body.media_key) return err("媒体还没上传完");
   const res = await env.DB.prepare(
-    "INSERT INTO messages (room_id, sender_id, type, content, media_key, media_mime, media_size, duration, bubble, created_at)" +
-    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO messages (room_id,sender_id,type,content,media_key,media_mime,media_size,duration,bubble,color,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
   ).bind(
     roomId, user.id, type, content,
     body.media_key ? String(body.media_key).slice(0, 300) : null,
     body.media_mime ? String(body.media_mime).slice(0, 100) : null,
     parseInt(body.media_size, 10) || 0,
     parseInt(body.duration, 10) || 0,
-    String(body.bubble || user.bubble || "star").slice(0, 30),
-    now()
+    String(body.bubble || user.bubble || "star").slice(0,30), String(body.color||"").slice(0,20), now()
   ).run();
   await addXp(env, user.id, 2);
   return json({ ok: true, message_id: res.meta.last_row_id });
@@ -473,7 +504,7 @@ async function handlePosts(env, user) {
       id: p.id, user_id: p.user_id, author_name: p.author_name, author_no: p.author_no,
       author_avatar: p.author_avatar ? "/media/" + p.author_avatar : null,
       author_style: p.author_style, author_level: levelOf(p.author_xp || 0),
-      content: p.content, media_type: p.media_type,
+      content: p.content, color: p.color||'', voice_url: p.voice_key?"/media/"+p.voice_key:null, media_type: p.media_type,
       media_url: p.media_key ? "/media/" + p.media_key : null,
       like_count: p.like_count, liked_by_me: !!p.liked_by_me,
       comments: comments.results || [], created_at: p.created_at,
@@ -485,16 +516,14 @@ async function handlePosts(env, user) {
 async function handleCreatePost(request, env, user) {
   const body = await readJson(request);
   const content = String(body.content || "").slice(0, 2000);
-  if (!content.trim() && !body.media_key) return err("写点什么或发张图/视频吧");
+  if (!content.trim() && !body.media_key && !body.voice_key) return err("写点什么或发张图/视频吧");
   const res = await env.DB.prepare(
-    "INSERT INTO posts (user_id, content, media_key, media_type, media_mime, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO posts (user_id,content,media_key,media_type,media_mime,color,voice_key,created_at) VALUES (?,?,?,?,?,?,?,?)"
   ).bind(
     user.id, content,
     body.media_key ? String(body.media_key).slice(0, 300) : null,
     body.media_type ? String(body.media_type).slice(0, 20) : null,
-    body.media_mime ? String(body.media_mime).slice(0, 100) : null,
-    now()
-  ).run();
+    body.media_mime?String(body.media_mime).slice(0,100):null, String(body.color||"").slice(0,20), body.voice_key?String(body.voice_key).slice(0,300):null, now()).run();
   await addXp(env, user.id, 5);
   return json({ ok: true, post_id: res.meta.last_row_id });
 }
@@ -516,12 +545,107 @@ async function handleLikePost(env, user, postId) {
 async function handleCommentPost(request, env, user, postId) {
   const body = await readJson(request);
   const content = String(body.content || "").trim().slice(0, 500);
-  if (!content) return err("评论不能为空");
+  if (!content && !body.media_key && !body.voice_key) return err("评论不能为空");
   const res = await env.DB.prepare(
-    "INSERT INTO post_comments (post_id, user_id, content, created_at) VALUES (?, ?, ?, ?)"
-  ).bind(postId, user.id, content, now()).run();
+    "INSERT INTO post_comments (post_id,user_id,content,media_key,media_type,color,voice_key,created_at) VALUES (?,?,?,?,?,?,?,?)"
+  ).bind(postId,user.id,content,body.media_key?String(body.media_key).slice(0,300):null,
+    body.media_type?String(body.media_type).slice(0,20):null,String(body.color||"").slice(0,20),
+    body.voice_key?String(body.voice_key).slice(0,300):null,now()).run();
   await addXp(env, user.id, 2);
   return json({ ok: true, comment_id: res.meta.last_row_id });
+}
+
+
+// ---------- 私聊 / 通话信令 / 视频号 ----------
+async function handleDm(request,env,user){
+  const body=await readJson(request);const fid=parseInt(body.friend_id,10);
+  if(!fid||fid===user.id)return err("好友不对");
+  const f=await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(fid).first();
+  if(!f)return err("好友不存在",404);
+  const key=[user.id,fid].sort((a,b)=>a-b).join("-");
+  let room=await env.DB.prepare("SELECT * FROM rooms WHERE dm_key=?").bind(key).first();
+  if(!room){
+    const res=await env.DB.prepare("INSERT INTO rooms (name,invite_code,owner_id,created_at,kind,dm_key) VALUES (?,?,?,?,?,?)")
+      .bind(f.name,randCode(8),user.id,now(),"dm",key).run();
+    room=await env.DB.prepare("SELECT * FROM rooms WHERE id=?").bind(res.meta.last_row_id).first();
+    await env.DB.prepare("INSERT OR IGNORE INTO room_members (room_id,user_id,joined_at) VALUES (?,?,?)").bind(room.id,user.id,now()).run();
+    await env.DB.prepare("INSERT OR IGNORE INTO room_members (room_id,user_id,joined_at) VALUES (?,?,?)").bind(room.id,fid,now()).run();
+  }
+  room.name=f.name;room.peer=publicUser(f);
+  return json({ok:true,room:room});
+}
+async function handleCallCreate(request,env,user){
+  const body=await readJson(request);const roomId=parseInt(body.room_id,10);
+  if(!(await requireMember(env,roomId,user.id)))return err("不在聊天室",403);
+  const res=await env.DB.prepare("INSERT INTO calls (room_id,caller_id,kind,status,offer,created_at,updated_at) VALUES (?,?,?,?,?,?,?)")
+    .bind(roomId,user.id,body.kind==="audio"?"audio":"video","ringing",JSON.stringify(body.offer||null),now(),now()).run();
+  return json({ok:true,call_id:res.meta.last_row_id});
+}
+async function callRow(env,id){return env.DB.prepare("SELECT c.*,u.name AS caller_name,u.avatar_key AS caller_avatar,u.name_style AS caller_style,u.xp AS caller_xp,r.name AS room_name FROM calls c JOIN users u ON u.id=c.caller_id JOIN rooms r ON r.id=c.room_id WHERE c.id=?").bind(id).first();}
+function callOut(c){return {id:c.id,room_id:c.room_id,caller_id:c.caller_id,caller_name:c.caller_name,caller_avatar:c.caller_avatar?"/media/"+c.caller_avatar:null,caller_style:c.caller_style,caller_level:levelOf(c.caller_xp||0),kind:c.kind,status:c.status,offer:c.offer?JSON.parse(c.offer):null,answer:c.answer?JSON.parse(c.answer):null,created_at:c.created_at};}
+async function handleCallIncoming(env,user){
+  const rows=await env.DB.prepare("SELECT c.* FROM calls c JOIN room_members m ON m.room_id=c.room_id WHERE m.user_id=? AND c.caller_id!=? AND c.status='ringing' AND c.created_at>? ORDER BY c.id DESC LIMIT 1")
+    .bind(user.id,user.id,now()-60000).all();
+  if(!rows.results||!rows.results.length)return json({ok:true,call:null});
+  return json({ok:true,call:callOut(await callRow(env,rows.results[0].id))});
+}
+async function handleCallGet(env,user,id){
+  const c=await callRow(env,id);if(!c)return err("通话不存在",404);
+  if(!(await requireMember(env,c.room_id,user.id)))return err("无权",403);
+  const ice=await env.DB.prepare("SELECT * FROM call_ice WHERE call_id=? AND user_id!=? ORDER BY id ASC").bind(id,user.id).all();
+  const out=callOut(c);out.ice=(ice.results||[]).map(r=>({id:r.id,candidate:JSON.parse(r.candidate)}));
+  return json({ok:true,call:out});
+}
+async function handleCallUpdate(request,env,user,id){
+  const c=await callRow(env,id);if(!c)return err("通话不存在",404);
+  if(!(await requireMember(env,c.room_id,user.id)))return err("无权",403);
+  const body=await readJson(request);
+  if(body.candidate){await env.DB.prepare("INSERT INTO call_ice (call_id,user_id,candidate,created_at) VALUES (?,?,?,?)").bind(id,user.id,JSON.stringify(body.candidate),now()).run();}
+  if(body.answer){await env.DB.prepare("UPDATE calls SET answer=?,status='accepted',updated_at=? WHERE id=?").bind(JSON.stringify(body.answer),now(),id).run();}
+  if(body.status&&["accepted","rejected","ended"].indexOf(body.status)>=0){
+    await env.DB.prepare("UPDATE calls SET status=?,updated_at=? WHERE id=?").bind(body.status,now(),id).run();}
+  return json({ok:true});
+}
+const VIDEO_CATS={"电影":"mediatype:movies AND collection:feature_films","电视剧":"mediatype:movies AND (television OR tv)","动漫":"mediatype:movies AND (animation OR anime OR cartoon)","短剧":"mediatype:movies AND (short film)","动画电影":"mediatype:movies AND animation AND feature","短视频":"mediatype:movies"};
+async function refreshArchive(env){
+  try{
+    const row=await env.DB.prepare("SELECT v FROM kv WHERE k='video_refresh'").bind().first().catch(()=>null);
+    if(row&&now()-parseInt(row.v,10)<6*3600*1000)return;
+    for(const cat of Object.keys(VIDEO_CATS)){
+      const q=encodeURIComponent(VIDEO_CATS[cat]+" AND licenseurl:*");
+      const r=await fetch("https://archive.org/advancedsearch.php?q="+q+"&fl[]=identifier&fl[]=title&rows=6&sort[]=downloads+desc&output=json");
+      if(!r.ok)continue;const d=await r.json();
+      for(const doc of ((d.response&&d.response.docs)||[])){
+        if(!doc.identifier)continue;
+        await env.DB.prepare("INSERT OR IGNORE INTO videos (user_id,title,category,source,external_id,embed_url,created_at) VALUES (NULL,?,?,?,?,?,?)")
+          .bind(String(doc.title||doc.identifier).slice(0,120),cat,"archive","archive:"+doc.identifier,"https://archive.org/embed/"+doc.identifier,now()).run();
+      }
+    }
+    await env.DB.prepare("INSERT OR REPLACE INTO kv (k,v) VALUES ('video_refresh',?)").bind(String(now())).run();
+  }catch(e){}
+}
+async function handleVideos(env,user,cat){
+  await refreshArchive(env);
+  const rows=cat&&cat!=="全部"
+    ?await env.DB.prepare("SELECT v.*,u.name AS author_name,(SELECT COUNT(*) FROM video_likes WHERE video_id=v.id) AS like_count,(SELECT COUNT(*) FROM video_likes WHERE video_id=v.id AND user_id=?) AS liked FROM videos v LEFT JOIN users u ON u.id=v.user_id WHERE v.category=? ORDER BY v.id DESC LIMIT 50").bind(user.id,cat).all()
+    :await env.DB.prepare("SELECT v.*,u.name AS author_name,(SELECT COUNT(*) FROM video_likes WHERE video_id=v.id) AS like_count,(SELECT COUNT(*) FROM video_likes WHERE video_id=v.id AND user_id=?) AS liked FROM videos v LEFT JOIN users u ON u.id=v.user_id ORDER BY v.id DESC LIMIT 50").bind(user.id).all();
+  const videos=[];
+  for(const v of rows.results||[]){
+    const cs=await env.DB.prepare("SELECT c.*,u.name AS author_name FROM video_comments c JOIN users u ON u.id=c.user_id WHERE c.video_id=? ORDER BY c.id ASC LIMIT 30").bind(v.id).all();
+    videos.push({id:v.id,title:v.title,category:v.category,source:v.source,author_name:v.author_name||"Archive.org 公开馆藏",
+      media_url:v.media_key?"/media/"+v.media_key:null,embed_url:v.embed_url,like_count:v.like_count,liked:!!v.liked,
+      comments:cs.results||[],created_at:v.created_at});
+  }
+  return json({ok:true,videos:videos,categories:Object.keys(VIDEO_CATS)});
+}
+async function handleCreateVideo(request,env,user){
+  const body=await readJson(request);
+  if(!body.media_key)return err("先上传视频");
+  const res=await env.DB.prepare("INSERT INTO videos (user_id,title,category,media_key,media_mime,source,created_at) VALUES (?,?,?,?,?,?,?)")
+    .bind(user.id,String(body.title||"我的视频").slice(0,120),String(body.category||"短视频").slice(0,20),
+    String(body.media_key).slice(0,300),String(body.media_mime||"video/mp4").slice(0,100),"upload",now()).run();
+  await addXp(env,user.id,10);
+  return json({ok:true,video_id:res.meta.last_row_id});
 }
 
 // ---------- 路由 ----------
@@ -533,6 +657,7 @@ export default {
       return new Response(null, { status: 204, headers: CORS });
     }
     try {
+      await ensureSchema(env);
       if (path === "/" || path === "/index.html") {
         return new Response(HTML, {
           headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -558,7 +683,7 @@ export default {
           " (SELECT COUNT(*) FROM friends WHERE friend_id = ?) AS followers"
         ).bind(user.id, user.id, user.id).first();
         out.stats = counts;
-        out.badges = badgesOf(out.level, counts);
+        out.badges = badgesOf(out.level, counts); out.age=ageOf(out.birthday); out.zodiac=zodiac(out.birthday);
         return json({ ok: true, user: out });
       }
       if (path === "/api/profile" && request.method === "POST") return handleProfile(request, env, user);
@@ -603,6 +728,31 @@ export default {
         return handleCommentPost(request, env, user, parseInt(commentMatch[1], 10));
       }
 
+
+      if (path === "/api/dm" && request.method === "POST") return handleDm(request, env, user);
+      if (path === "/api/calls" && request.method === "POST") return handleCallCreate(request, env, user);
+      if (path === "/api/calls/incoming" && request.method === "GET") return handleCallIncoming(env, user);
+      const callMatch = /^\/api\/calls\/(\d+)$/.exec(path);
+      if (callMatch && request.method === "GET") return handleCallGet(env, user, parseInt(callMatch[1],10));
+      if (callMatch && request.method === "POST") return handleCallUpdate(request, env, user, parseInt(callMatch[1],10));
+      if (path === "/api/videos" && request.method === "GET") return handleVideos(env, user, url.searchParams.get("cat") || "全部");
+      if (path === "/api/videos" && request.method === "POST") return handleCreateVideo(request, env, user);
+      if (path === "/api/videos/refresh" && request.method === "POST") { await env.DB.prepare("DELETE FROM kv WHERE k='video_refresh'").run(); await refreshArchive(env); return json({ok:true}); }
+      const vLike = /^\/api\/videos\/(\d+)\/like$/.exec(path);
+      if (vLike && request.method === "POST") {
+        const vid=parseInt(vLike[1],10);
+        const ex=await env.DB.prepare("SELECT 1 AS ok FROM video_likes WHERE video_id=? AND user_id=?").bind(vid,user.id).first();
+        if(ex)await env.DB.prepare("DELETE FROM video_likes WHERE video_id=? AND user_id=?").bind(vid,user.id).run();
+        else await env.DB.prepare("INSERT INTO video_likes (video_id,user_id,created_at) VALUES (?,?,?)").bind(vid,user.id,now()).run();
+        return json({ok:true,liked:!ex});
+      }
+      const vComment = /^\/api\/videos\/(\d+)\/comments$/.exec(path);
+      if (vComment && request.method === "POST") {
+        const body=await readJson(request);const content=String(body.content||"").trim().slice(0,500);
+        if(!content)return err("评论不能为空");
+        await env.DB.prepare("INSERT INTO video_comments (video_id,user_id,content,created_at) VALUES (?,?,?,?)").bind(parseInt(vComment[1],10),user.id,content,now()).run();
+        return json({ok:true});
+      }
       return err("接口不存在", 404);
     } catch (e) {
       return err("服务器出错：" + (e && e.message ? e.message : String(e)), 500);
@@ -652,7 +802,7 @@ h1{font-size:26px;text-align:center;margin:18px 0 4px}
 .badge{display:inline-block;background:rgba(255,255,255,.1);border-radius:999px;padding:3px 9px;font-size:12px;margin:3px 4px 0 0}
 .badge.dim{opacity:.35}
 #chatLog{display:flex;flex-direction:column;gap:12px;padding-bottom:8px}
-.msg{max-width:82%}
+.msg{max-width:88%;display:flex;gap:8px;align-items:flex-start}.msg.me{flex-direction:row-reverse}.msg .mavatar{width:36px;height:36px;font-size:15px;flex:none}.msg .mbody{min-width:0}.msg .who{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;font-size:12px}.msg.me .who{flex-direction:row-reverse}.sticker{font-size:64px;line-height:1.1}.loccard{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:12px;min-width:200px}.cover{height:180px;border-radius:16px;overflow:hidden;position:relative;background:linear-gradient(135deg,#1d2b6b,#7a2a6b);margin-bottom:12px}.cover img,.cover video{width:100%;height:100%;object-fit:cover}.panel{background:rgba(255,255,255,.07);border-radius:14px;padding:10px;margin:8px auto;max-width:520px}.emoji{font-size:26px;background:none;padding:6px}.callbox{position:fixed;inset:0;background:rgba(4,8,28,.96);z-index:80;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;text-align:center}.callbox video{width:100%;max-width:420px;border-radius:18px;background:#000}.callbox video.local{width:130px;position:absolute;right:16px;bottom:110px;border:2px solid #f5c451}.catrow{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px}.catrow button{flex:none}.vid iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:14px;background:#000}.vid video{width:100%;border-radius:14px}
 .msg.me{align-self:flex-end;text-align:right}
 .msg .who{font-size:12px;margin-bottom:4px}
 .bubble{display:inline-block;padding:10px 14px;border-radius:18px;font-size:15px;line-height:1.5;text-align:left;word-break:break-word;position:relative}
@@ -692,10 +842,11 @@ h1{font-size:26px;text-align:center;margin:18px 0 4px}
 select.field option{color:#111}
 </style></head><body>
 <div class="toast" id="toast"></div>
-<div class="wrap" id="app"></div>
+<div class="wrap" id="app"><h1>✨ 星聊</h1><div class="sub">星语服务器版 · 正在打开…</div><div class="card"><div class="small">如果一直停在这里，请刷新一次；还不行就换浏览器打开 xingliao.szxfuyin.com</div></div></div>
 <input type="file" id="filePick" class="hidden">
 <script>
-var state={token:localStorage.getItem('xl_token')||'',me:null,tab:'rooms',room:null,lastMsgId:0,pollTimer:null,recorder:null,recChunks:[],bubble:localStorage.getItem('xl_bubble')||'star'};
+var store={get:function(k){try{return localStorage.getItem(k);}catch(e){return null;}},set:function(k,v){try{localStorage.setItem(k,v);}catch(e){}},remove:function(k){try{localStorage.removeItem(k);}catch(e){}}};
+var state={token:store.get('xl_token')||'',me:null,tab:'rooms',room:null,lastMsgId:0,pollTimer:null,recorder:null,recChunks:[],bubble:store.get('xl_bubble')||'star',speak:store.get('xl_speak')==='1',color:store.get('xl_color')||'',call:null,pc:null,callTimer:null,seenIce:{}};
 var BUBBLES=[['star','✨ 星空'],['gold','👑 金色皇冠'],['rainbow','🌈 彩虹流光'],['angel','🪽 天使守护'],['ark','🌈 挪亚方舟'],['manger','⭐ 伯利恒之星'],['dove','🕊️ 鸽子橄榄枝'],['jerusalem','🏙️ 新耶路撒冷'],['fire','🔥 火焰'],['ice','❄️ 冰霜'],['rose','🌹 玫瑰']];
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function toast(t){var el=document.getElementById('toast');el.textContent=t;el.style.display='block';setTimeout(function(){el.style.display='none';},2600);}
@@ -758,14 +909,14 @@ function renderAuth(mode){
     var body={email:document.getElementById('aEmail').value,password:document.getElementById('aPass').value};
     if(isReg)body.name=document.getElementById('aName').value;
     api(isReg?'/api/register':'/api/login',{method:'POST',body:body}).then(function(d){
-      state.token=d.token;state.me=d.user;localStorage.setItem('xl_token',d.token);
+      state.token=d.token;state.me=d.user;store.set('xl_token',d.token);
       toast('欢迎回来，'+d.user.name);renderMain();
     }).catch(function(e){toast(e.message);});
   };
 }
 
 function tabsHtml(){
-  var tabs=[['rooms','💬','消息'],['moments','🌟','朋友圈'],['ai','✨','星语'],['friends','👥','通讯录'],['me','👑','我']];
+  var tabs=[['rooms','💬','消息'],['friends','👥','通讯录'],['videos','📺','视频号'],['moments','🌟','朋友圈'],['ai','✨','星语'],['me','👑','我']];
   return '<div class="tabs">'+tabs.map(function(t){
     return '<button data-tab="'+t[0]+'" class="'+(state.tab===t[0]?'on':'')+'"><span class="ico">'+t[1]+'</span>'+t[2]+'</button>';
   }).join('')+'</div>';
@@ -782,6 +933,7 @@ function renderMain(){
   else if(state.tab==='moments')renderMoments();
   else if(state.tab==='ai')renderAI();
   else if(state.tab==='friends')renderFriends();
+  else if(state.tab==='videos')renderVideos();
   else renderMe();
 }
 
@@ -823,15 +975,20 @@ function renderRooms(){
 
 function msgHtml(m){
   var me=m.sender_id===state.me.id;
-  var who='<div class="who">'+nameHtml(m.sender_name,m.sender_style,m.sender_level)+' <span style="color:#9fb0e8">'+fmtTime(m.created_at)+'</span></div>';
+  var who='<div class="who">'+nameHtml(m.sender_name,m.sender_style,m.sender_level)+'<span style="color:#9fb0e8">'+fmtTime(m.created_at)+'</span></div>';
   var body='';
   if(m.recalled)body='<span class="recalled">'+(me?'你':'对方')+'撤回了一条消息</span>';
   else if(m.type==='image')body='<img src="'+esc(m.media_url)+'" onclick="window.open(this.src)">';
   else if(m.type==='video')body='<video src="'+esc(m.media_url)+'" controls playsinline preload="metadata"></video>';
   else if(m.type==='voice')body='<audio src="'+esc(m.media_url)+'" controls></audio>';
-  else body='<span class="bubble b-'+esc(m.bubble||'star')+'">'+esc(m.content)+'</span>';
+  else if(m.type==='sticker')body='<div class="sticker">'+esc(m.content)+'</div>';
+  else if(m.type==='location'){var loc={};try{loc=JSON.parse(m.content);}catch(e){}
+    body='<div class="loccard">📍 <b>'+esc(loc.name||'位置共享')+'</b><div class="small" style="text-align:left">'+esc(loc.lat||'')+', '+esc(loc.lng||'')+'</div>'
+    +'<a style="color:#f5c451" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(loc.lat||'')+'&mlon='+encodeURIComponent(loc.lng||'')+'#map=16/'+encodeURIComponent(loc.lat||'')+'/'+encodeURIComponent(loc.lng||'')+'">打开地图</a></div>';}
+  else body='<span class="bubble b-'+esc(m.bubble||'star')+'"'+(m.color?' style="color:'+esc(m.color)+'"':'')+'>'+esc(m.content)+'</span>';
   var recall=(me&&!m.recalled)?' <button class="link" data-recall="'+m.id+'">撤回</button>':'';
-  return '<div class="msg'+(me?' me':'')+'">'+who+body+recall+'</div>';
+  var av='<button data-profile="'+m.sender_id+'" style="background:none;padding:0"><span class="avatar mavatar" style="display:flex">'+(m.sender_avatar?'<img src="'+esc(m.sender_avatar)+'">':esc((m.sender_name||'星').charAt(0)))+'</span></button>';
+  return '<div class="msg'+(me?' me':'')+'">'+av+'<div class="mbody">'+who+body+recall+'</div></div>';
 }
 
 function renderChat(){
@@ -839,12 +996,16 @@ function renderChat(){
   document.getElementById('app').innerHTML=
   '<div class="topbar"><button class="pill" id="backBtn">‹ 返回</button>'
   +'<div class="title">'+esc(r.name)+'</div>'
-  +'<button class="pill" id="codeBtn">邀请码 '+esc(r.invite_code)+'</button></div>'
-  +'<div id="chatLog"></div><div id="upBox"></div>'
+  +'<button class="pill" id="callAudio">📞</button><button class="pill" id="callVideo">📹</button>'
+  +'<button class="pill" id="codeBtn">邀请码</button></div>'
+  +'<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><button class="pill" id="speakBtn">'+(state.speak?'🔊 语音播报开':'🔇 语音播报关')+'</button>'
+  +'<input type="color" id="colorPick" value="'+(state.color||'#ffffff')+'" title="彩色文字" style="width:42px;height:34px;border:0;background:none"><span class="small" style="margin:0">彩色文字</span></div>'
+  +'<div id="chatLog"></div><div id="upBox"></div><div id="emojiBox"></div>'
   +'<div class="composer"><div class="row">'
   +'<button class="iconbtn" id="voiceBtn" title="语音消息">🎤</button>'
   +'<input id="msgInput" placeholder="输入消息…">'
   +'<button class="iconbtn" id="bubbleBtn" title="气泡样式">🫧</button>'
+  +'<button class="iconbtn" id="emojiBtn">😊</button><button class="iconbtn" id="locBtn">📍</button>'
   +'<button class="iconbtn" id="plusBtn" title="图片/视频">＋</button>'
   +'<button class="sendbtn" id="sendBtn">发送</button>'
   +'</div></div>';
@@ -865,9 +1026,15 @@ function renderChat(){
     var names=BUBBLES.map(function(b,i){return (i+1)+'. '+b[1];}).join('\\n');
     var choice=prompt('选气泡样式，输入编号：\\n'+names,'1');
     var idx=parseInt(choice,10)-1;
-    if(BUBBLES[idx]){state.bubble=BUBBLES[idx][0];localStorage.setItem('xl_bubble',state.bubble);toast('气泡已换成 '+BUBBLES[idx][1]);}
+    if(BUBBLES[idx]){state.bubble=BUBBLES[idx][0];store.set('xl_bubble',state.bubble);toast('气泡已换成 '+BUBBLES[idx][1]);}
   };
   document.getElementById('voiceBtn').onclick=toggleVoice;
+  document.getElementById('emojiBtn').onclick=function(){showEmoji(function(e,stk){sendEmoji(e,stk);});};
+  document.getElementById('locBtn').onclick=sendLocation;
+  document.getElementById('callAudio').onclick=function(){startCall('audio');};
+  document.getElementById('callVideo').onclick=function(){startCall('video');};
+  document.getElementById('speakBtn').onclick=function(){state.speak=!state.speak;store.set('xl_speak',state.speak?'1':'0');if(!state.speak&&window.speechSynthesis)speechSynthesis.cancel();renderChat();};
+  document.getElementById('colorPick').onchange=function(){state.color=this.value;store.set('xl_color',state.color);toast('文字颜色已选');};
   loadMessages(true);
   stopPoll();
   state.pollTimer=setInterval(function(){loadMessages(false);},3000);
@@ -883,6 +1050,8 @@ function loadMessages(first){
       var div=document.createElement('div');div.innerHTML=msgHtml(m);
       log.appendChild(div.firstChild);
     });
+    if(state.speak&&!first)d.messages.forEach(function(m){if(m.sender_id!==state.me.id&&m.type==='text'&&window.speechSynthesis){var u=new SpeechSynthesisUtterance(m.sender_name+'说：'+m.content);u.lang='zh-CN';speechSynthesis.speak(u);}});
+    bindProfiles(log);
     var recalls=log.querySelectorAll('[data-recall]');
     for(var i=0;i<recalls.length;i++){recalls[i].onclick=function(){
       var id=this.getAttribute('data-recall');
@@ -897,7 +1066,7 @@ function sendText(){
   var input=document.getElementById('msgInput');
   var text=input.value.trim();if(!text)return;
   input.value='';
-  api('/api/rooms/'+state.room.id+'/messages',{method:'POST',body:{type:'text',content:text,bubble:state.bubble}})
+  api('/api/rooms/'+state.room.id+'/messages',{method:'POST',body:{type:'text',content:text,bubble:state.bubble,color:state.color}})
   .then(function(){loadMessages(false);}).catch(function(e){toast(e.message);});
 }
 function sendMedia(file){
@@ -945,11 +1114,14 @@ function renderMoments(){
   '<div class="topbar"><div class="title">🌟 朋友圈</div></div>'
   +'<div class="card"><textarea class="field" id="postText" rows="3" placeholder="分享平安喜乐…"></textarea>'
   +'<div id="postUp"></div>'
+  +'<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="color" id="postColor" value="#ffffff" style="width:42px;height:34px;border:0;background:none"><span class="small" style="margin:0">彩色文字</span><button class="pill" id="postEmoji">😊 表情</button><button class="pill" id="postVoice">🎤 语音动态</button></div>'
   +'<div style="display:flex;gap:8px"><button class="btn btn2" id="postMedia" style="flex:1">🖼️ 图片/视频</button>'
   +'<button class="btn" id="postGo" style="flex:1">发表</button></div></div>'
   +'<div id="postList">加载中…</div>'+tabsHtml();
   bindTabs();
-  var pending=null;
+  var pending=null;var pendingVoice=null;
+  document.getElementById('postEmoji').onclick=function(){showEmoji(function(e){var t=document.getElementById('postText');t.value+=e;});};
+  document.getElementById('postVoice').onclick=function(){recordVoice(function(up){pendingVoice=up;toast('语音已录好，点发表');});};
   document.getElementById('postMedia').onclick=function(){
     var pick=document.getElementById('filePick');
     pick.accept='image/*,video/*';pick.value='';
@@ -969,7 +1141,8 @@ function renderMoments(){
     pick.click();
   };
   document.getElementById('postGo').onclick=function(){
-    var body={content:document.getElementById('postText').value};
+    var body={content:document.getElementById('postText').value,color:document.getElementById('postColor').value};
+    if(pendingVoice)body.voice_key=pendingVoice.media_key;
     if(pending){body.media_key=pending.media_key;body.media_type=pending.media_type;body.media_mime=pending.media_mime;}
     api('/api/posts',{method:'POST',body:body}).then(function(){toast('发表成功');renderMoments();})
     .catch(function(e){toast(e.message);});
@@ -982,22 +1155,34 @@ function renderMoments(){
       if(p.media_url&&p.media_type==='image')media='<img src="'+esc(p.media_url)+'">';
       if(p.media_url&&p.media_type==='video')media='<video src="'+esc(p.media_url)+'" controls playsinline preload="metadata"></video>';
       var comments=p.comments.map(function(c){
-        return '<div class="comment"><b>'+esc(c.author_name)+'：</b>'+esc(c.content)+'</div>';
+        return '<div class="comment"><b>'+esc(c.author_name)+'：</b><span'+(c.color?' style="color:'+esc(c.color)+'"':'')+'>'+esc(c.content)+'</span>'+(c.voice_key?'<audio src="/media/'+esc(c.voice_key)+'" controls style="width:180px;vertical-align:middle"></audio>':'')+(c.media_key&&c.media_type==='image'?'<img src="/media/'+esc(c.media_key)+'" style="max-width:160px;border-radius:10px;display:block">':'')+(c.media_key&&c.media_type==='video'?'<video src="/media/'+esc(c.media_key)+'" controls style="max-width:220px;border-radius:10px;display:block"></video>':'')+'</div>';
       }).join('');
       return '<div class="card post"><div style="display:flex;gap:10px;align-items:center">'
-      +avatarHtml(p.author_avatar,p.author_name)
+      +'<button data-profile="'+p.user_id+'" style="background:none;padding:0">'+avatarHtml(p.author_avatar,p.author_name)+'</button>'
       +'<div>'+nameHtml(p.author_name,p.author_style,p.author_level)
       +'<div class="small" style="text-align:left;margin:0">'+fmtTime(p.created_at)+'</div></div></div>'
-      +(p.content?'<div style="margin-top:10px;line-height:1.6">'+esc(p.content)+'</div>':'')
+      +(p.content?'<div style="margin-top:10px;line-height:1.6'+(p.color?';color:'+esc(p.color):'')+'">'+esc(p.content)+'</div>':'')
+      +(p.voice_url?'<audio src="'+esc(p.voice_url)+'" controls style="width:100%;margin-top:8px"></audio>':'')
       +media
       +'<div class="actions"><button data-like="'+p.id+'">'+(p.liked_by_me?'❤️':'🤍')+' '+p.like_count+'</button>'
-      +'<button data-comment="'+p.id+'">💬 评论</button></div>'+comments+'</div>';
+      +'<button data-comment="'+p.id+'">💬 评论</button><button data-cmedia="'+p.id+'">🖼️ 评论图/视频</button><button data-cvoice="'+p.id+'">🎤 评论语音</button></div>'+comments+'</div>';
     }).join('');
     var likes=el.querySelectorAll('[data-like]');
     for(var i=0;i<likes.length;i++){likes[i].onclick=function(){
       api('/api/posts/'+this.getAttribute('data-like')+'/like',{method:'POST',body:{}})
       .then(renderMoments).catch(function(e){toast(e.message);});
     };}
+    bindProfiles(el);
+    el.querySelectorAll('[data-cmedia]').forEach(function(b){b.onclick=function(){
+      var pid=b.getAttribute('data-cmedia');var pick=document.getElementById('filePick');
+      pick.accept='image/*,video/*';pick.value='';
+      pick.onchange=function(){var f=pick.files[0];if(!f)return;toast('评论媒体上传中…');
+        uploadFile(f).then(function(up){return api('/api/posts/'+pid+'/comments',{method:'POST',body:{content:'',media_key:up.media_key,media_type:f.type.indexOf('video/')===0?'video':'image'}});})
+        .then(renderMoments).catch(function(e){toast(e.message);});};pick.click();};});
+    el.querySelectorAll('[data-cvoice]').forEach(function(b){b.onclick=function(){
+      var pid=b.getAttribute('data-cvoice');
+      recordVoice(function(up){api('/api/posts/'+pid+'/comments',{method:'POST',body:{content:'',voice_key:up.media_key}})
+        .then(renderMoments).catch(function(e){toast(e.message);});});};});
     var commentsBtns=el.querySelectorAll('[data-comment]');
     for(var j=0;j<commentsBtns.length;j++){commentsBtns[j].onclick=function(){
       var text=prompt('写评论');if(!text)return;
@@ -1007,6 +1192,18 @@ function renderMoments(){
   }).catch(function(e){toast(e.message);});
 }
 
+function recordVoice(cb){
+  if(!navigator.mediaDevices||!window.MediaRecorder){toast('浏览器不支持录音');return;}
+  if(state.recorder&&state.recorder.state==='recording'){state.recorder.stop();return;}
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+    var chunks=[];var rec=new MediaRecorder(stream);state.recorder=rec;
+    rec.ondataavailable=function(e){chunks.push(e.data);};
+    rec.onstop=function(){stream.getTracks().forEach(function(t){t.stop();});
+      var blob=new Blob(chunks,{type:rec.mimeType||'audio/webm'});
+      uploadFile(new File([blob],'voice.webm',{type:blob.type})).then(cb).catch(function(e){toast(e.message);});};
+    rec.start();toast('录音中，再点一次语音按钮发送');
+  }).catch(function(){toast('没拿到麦克风权限');});
+}
 function renderFriends(){
   document.getElementById('app').innerHTML=
   '<div class="topbar"><div class="title">👥 通讯录</div></div>'
@@ -1044,10 +1241,14 @@ function renderFriends(){
     var el=document.getElementById('friendList');
     if(!d.friends.length){el.innerHTML='<div class="card">还没有好友，用星语号或二维码加家人朋友。</div>';return;}
     el.innerHTML=d.friends.map(function(u){
-      return '<div class="room">'+avatarHtml(u.avatar_url,u.name)
+      return '<div class="room"><button data-profile="'+u.id+'" style="background:none;padding:0">'+avatarHtml(u.avatar_url,u.name)+'</button>'
       +'<div class="meta"><div class="nm">'+nameHtml(u.name,u.name_style,u.level)+'</div>'
-      +'<div class="last">星语号 '+esc(u.xingyu_no)+(u.bio?' · '+esc(u.bio):'')+'</div></div></div>';
+      +'<div class="last">星语号 '+esc(u.xingyu_no)+(u.bio?' · '+esc(u.bio):'')+'</div></div><button class="pill" data-dm="'+u.id+'">发消息</button></div>';
     }).join('');
+    bindProfiles(el);
+    el.querySelectorAll('[data-dm]').forEach(function(b){b.onclick=function(){
+      api('/api/dm',{method:'POST',body:{friend_id:parseInt(b.getAttribute('data-dm'),10)}})
+      .then(function(dd){state.room=dd.room;state.lastMsgId=0;renderChat();}).catch(function(e){toast(e.message);});};});
   }).catch(function(e){toast(e.message);});
 }
 function scanQr(){
@@ -1094,7 +1295,8 @@ function renderMe(){
     }).join('');
     document.getElementById('app').innerHTML=
     '<div class="topbar"><div class="title">👑 我</div></div>'
-    +'<div class="card" style="text-align:center">'+avatarHtml(u.avatar_url,u.name,true)
+    +coverHtml(u)
+    +'<div class="card" style="text-align:center;margin-top:-52px;position:relative">'+avatarHtml(u.avatar_url,u.name,true)
     +'<div style="font-size:24px;margin-top:10px">'+nameHtml(u.name,u.name_style,u.level)+'</div>'
     +'<div class="small">星语号 '+esc(u.xingyu_no)+' · 经验 '+u.xp+'</div>'
     +'<div style="margin-top:8px">'+badges+'</div>'
@@ -1107,15 +1309,22 @@ function renderMe(){
     +'<option value="gold"'+(u.name_style==='gold'?' selected':'')+'>👑 金色霸气名字</option>'
     +'<option value="ice"'+(u.name_style==='ice'?' selected':'')+'>❄️ 冰蓝流光名字</option></select>'
     +'<select class="field" id="pBubble">'+bubbleOpts+'</select>'
-    +'<button class="btn btn2" id="avatarBtn">🖼️ 上传头像</button>'
+    +'<input class="field" id="pGender" value="'+esc(u.gender||'')+'" placeholder="性别">'
+    +'<input class="field" id="pBirthday" type="date" value="'+esc(u.birthday||'')+'">'
+    +'<input class="field" id="pCity" value="'+esc(u.city||'')+'" placeholder="城市（年月日生日自动算年龄星座）">'
+    +'<input class="field" id="pRegion" value="'+esc(u.region||'')+'" placeholder="地区">'
+    +'<input class="field" id="pVehicle" value="'+esc(u.vehicle||'')+'" placeholder="座驾（如 🚀 星舰 / 🐎 天马）">'
+    +'<input class="field" id="pTitle" value="'+esc(u.title||'')+'" placeholder="称号（如 创始人 / 牧者）">'
+    +'<button class="btn btn2" id="avatarBtn">🖼️ 上传头像/动态头像</button>'
+    +'<button class="btn btn2" id="coverBtn" style="margin-top:8px">🌌 上传背景墙图片/视频</button>'
     +'<button class="btn" id="saveBtn" style="margin-top:10px">保存</button></div>'
     +'<button class="btn btn2" id="logoutBtn">退出登录</button>'
     +'<div class="small" style="margin-top:14px">© song / 福音传递爱 · 星语</div>'+tabsHtml();
     bindTabs();
-    var avatarKey=null;
+    var avatarKey=null;var coverKey=null,coverType=null;
     document.getElementById('avatarBtn').onclick=function(){
       var pick=document.getElementById('filePick');
-      pick.accept='image/*';pick.value='';
+      pick.accept='image/*,video/*';pick.value='';
       pick.onchange=function(){
         if(!pick.files[0])return;
         toast('头像上传中…');
@@ -1124,18 +1333,24 @@ function renderMe(){
       };
       pick.click();
     };
+    document.getElementById('coverBtn').onclick=function(){
+      var pick=document.getElementById('filePick');pick.accept='image/*,video/*';pick.value='';
+      pick.onchange=function(){if(!pick.files[0])return;var f=pick.files[0];toast('背景墙上传中…');
+        uploadFile(f).then(function(up){coverKey=up.media_key;coverType=f.type.indexOf('video/')===0?'video':'image';toast('背景墙已上传，点保存');})
+        .catch(function(e){toast(e.message);});};pick.click();};
     document.getElementById('saveBtn').onclick=function(){
       state.bubble=document.getElementById('pBubble').value;
-      localStorage.setItem('xl_bubble',state.bubble);
+      store.set('xl_bubble',state.bubble);
       var body={name:document.getElementById('pName').value,bio:document.getElementById('pBio').value,
-        name_style:document.getElementById('pStyle').value,bubble:state.bubble};
+        name_style:document.getElementById('pStyle').value,bubble:state.bubble,gender:document.getElementById('pGender').value,birthday:document.getElementById('pBirthday').value,city:document.getElementById('pCity').value,region:document.getElementById('pRegion').value,vehicle:document.getElementById('pVehicle').value,title:document.getElementById('pTitle').value};
       if(avatarKey)body.avatar_key=avatarKey;
+      if(coverKey){body.cover_key=coverKey;body.cover_type=coverType;}
       api('/api/profile',{method:'POST',body:body}).then(function(dd){
         state.me=dd.user;toast('保存成功');renderMe();
       }).catch(function(e){toast(e.message);});
     };
     document.getElementById('logoutBtn').onclick=function(){
-      state.token='';state.me=null;localStorage.removeItem('xl_token');renderAuth('login');
+      state.token='';state.me=null;store.remove('xl_token');renderAuth('login');
     };
   }).catch(function(e){toast(e.message);renderAuth('login');});
 }
@@ -1144,7 +1359,7 @@ function renderMe(){
 var AI_MODELS=['google/gemma-4-31b-it:free','google/gemma-4-26b-a4b-it:free','meta/muse-ember-1.1:free'];
 var aiHistory=[];
 function renderAI(){
-  var key=localStorage.getItem('xl_or_key')||'';
+  var key=store.get('xl_or_key')||'';
   document.getElementById('app').innerHTML=
   '<div class="topbar"><div class="title">✨ 星语智能助手</div></div>'
   +'<div class="card"><div style="font-weight:700;margin-bottom:8px">免费大模型聊天</div>'
@@ -1171,12 +1386,12 @@ function renderAI(){
   document.getElementById('aiKeySave').onclick=function(){
     var v=document.getElementById('aiKey').value.trim();
     if(!v){toast('先粘贴 Key');return;}
-    localStorage.setItem('xl_or_key',v);toast('Key 已保存到本机');renderAI();
+    store.set('xl_or_key',v);toast('Key 已保存到本机');renderAI();
   };
   function send(){
     var input=document.getElementById('aiInput');
     var text=input.value.trim();if(!text)return;
-    var k=localStorage.getItem('xl_or_key')||'';
+    var k=store.get('xl_or_key')||'';
     if(!k){toast('还没填 Key，填了才能聊');return;}
     input.value='';bubble('me',text);
     aiHistory.push({role:'user',content:text});
@@ -1203,11 +1418,229 @@ function renderAI(){
 }
 
 
+
+/* ===== 全量扩展：表情/定位/主页/视频号/通话 ===== */
+var EMOJIS=['😀','😂','🥰','😍','🙏','👍','❤️','🔥','⭐','🌈','🕊️','👑','🎉','😭','😴','🤔','👏','💪','🌹','🍎'];
+var STICKERS=['🪽','👼','🕊️','🌈','⭐','👑','🔥','💎','⛵','🏙️'];
+function showEmoji(cb){
+  var box=document.getElementById('emojiBox')||document.getElementById('postUp');
+  if(!box)return;
+  box.innerHTML='<div class="panel"><div class="small" style="text-align:left">表情</div>'
+  +EMOJIS.map(function(e){return '<button class="emoji" data-e="'+e+'">'+e+'</button>';}).join('')
+  +'<div class="small" style="text-align:left">动态贴纸（点发送大贴纸）</div>'
+  +STICKERS.map(function(e){return '<button class="emoji" data-s="'+e+'">'+e+'</button>';}).join('')
+  +'<div><button class="pill" id="emojiClose">关闭</button></div></div>';
+  box.querySelectorAll('[data-e]').forEach(function(b){b.onclick=function(){cb(b.getAttribute('data-e'),false);};});
+  box.querySelectorAll('[data-s]').forEach(function(b){b.onclick=function(){cb(b.getAttribute('data-s'),true);box.innerHTML='';};});
+  document.getElementById('emojiClose').onclick=function(){box.innerHTML='';};
+}
+function sendEmoji(e,sticker){
+  if(sticker){api('/api/rooms/'+state.room.id+'/messages',{method:'POST',body:{type:'sticker',content:e,bubble:state.bubble}})
+    .then(function(){loadMessages(false);}).catch(function(err){toast(err.message);});return;}
+  var input=document.getElementById('msgInput');if(input){input.value+=e;input.focus();}
+}
+function sendLocation(){
+  if(!navigator.geolocation){toast('浏览器不支持定位');return;}
+  toast('定位中…');
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var loc={name:'我的位置',lat:pos.coords.latitude.toFixed(6),lng:pos.coords.longitude.toFixed(6)};
+    api('/api/rooms/'+state.room.id+'/messages',{method:'POST',body:{type:'location',content:JSON.stringify(loc),bubble:state.bubble}})
+    .then(function(){toast('位置已共享');loadMessages(false);}).catch(function(e){toast(e.message);});
+  },function(){toast('没拿到定位权限');},{timeout:10000});
+}
+function bindProfiles(root){
+  (root||document).querySelectorAll('[data-profile]').forEach(function(b){
+    b.onclick=function(){renderProfile(parseInt(b.getAttribute('data-profile'),10));};
+  });
+}
+function coverHtml(u){
+  if(u.cover_url&&u.cover_type==='video')return '<div class="cover"><video src="'+esc(u.cover_url)+'" autoplay muted loop playsinline></video></div>';
+  if(u.cover_url)return '<div class="cover"><img src="'+esc(u.cover_url)+'"></div>';
+  return '<div class="cover"></div>';
+}
+function renderProfile(uid){
+  stopPoll();
+  api('/api/users/'+uid).then(function(d){
+    var u=d.user;
+    var badges=(u.badges||[]).map(function(b){return '<span class="badge'+(b.lit?'':' dim')+'">'+b.icon+' '+esc(b.name)+'</span>';}).join('');
+    var member=u.level>=10?'👑 荣耀会员':u.level>=5?'💎 钻石会员':u.level>=3?'⭐ 星光会员':'🌱 普通会员';
+    document.getElementById('app').innerHTML=
+    '<div class="topbar"><button class="pill" id="pBack">‹ 返回</button><div class="title">个人主页</div></div>'
+    +coverHtml(u)
+    +'<div class="card" style="text-align:center;margin-top:-52px;position:relative">'+avatarHtml(u.avatar_url,u.name,true)
+    +'<div style="font-size:24px;margin-top:8px">'+nameHtml(u.name,u.name_style,u.level)+'</div>'
+    +'<div class="small">星语号 '+esc(u.xingyu_no)+' · '+member+(u.title?' · '+esc(u.title):'')+'</div>'
+    +(u.bio?'<div style="margin-top:8px">'+esc(u.bio)+'</div>':'')
+    +'<div class="small">'+[u.gender,u.birthday,(u.age!=null?u.age+'岁':''),u.zodiac,u.city,u.region].filter(Boolean).map(esc).join(' · ')+'</div>'
+    +(u.vehicle?'<div style="font-size:22px;margin-top:6px">'+esc(u.vehicle)+' 座驾</div>':'')
+    +'<div style="margin-top:8px">'+badges+'</div>'
+    +'<div class="small">动态 '+(u.stats?u.stats.posts:0)+' · 消息 '+(u.stats?u.stats.messages:0)+' · 粉丝 '+(u.stats?u.stats.followers:0)+'</div>'
+    +(uid!==state.me.id?'<div style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="pDm" style="flex:1">💬 发消息</button><button class="btn btn2" id="pAdd" style="flex:1">加好友</button></div>':'')
+    +'</div>'+tabsHtml();
+    bindTabs();
+    document.getElementById('pBack').onclick=function(){renderMain();};
+    if(uid!==state.me.id){
+      document.getElementById('pDm').onclick=function(){
+        api('/api/dm',{method:'POST',body:{friend_id:uid}}).then(function(dd){state.room=dd.room;state.lastMsgId=0;renderChat();})
+        .catch(function(e){toast(e.message);});
+      };
+      document.getElementById('pAdd').onclick=function(){
+        api('/api/friends',{method:'POST',body:{friend_id:uid}}).then(function(){toast('已加为好友');}).catch(function(e){toast(e.message);});
+      };
+    }
+  }).catch(function(e){toast(e.message);});
+}
+function renderVideos(){
+  var cats=['全部','短视频','电影','电视剧','动漫','短剧','动画电影'];
+  var cur=state.videoCat||'全部';
+  document.getElementById('app').innerHTML=
+  '<div class="topbar"><div class="title">📺 星语视频号</div><button class="pill" id="vRefresh">🔄 自动更新</button></div>'
+  +'<div class="catrow">'+cats.map(function(c){return '<button class="pill" data-cat="'+c+'" style="'+(c===cur?'background:#f5c451;color:#201600;font-weight:700':'')+'">'+c+'</button>';}).join('')+'</div>'
+  +'<div class="card"><input class="field" id="vTitle" placeholder="上传视频标题">'
+  +'<select class="field" id="vCat">'+cats.slice(1).map(function(c){return '<option>'+c+'</option>';}).join('')+'</select>'
+  +'<div id="vUp"></div><button class="btn" id="vUpload">⬆️ 上传视频到视频号</button>'
+  +'<div class="small">影视只接 Archive.org 合法公开馆藏 + 用户上传，不接盗版链接；自动更新公开片源。</div></div>'
+  +'<div id="videoList">加载中…</div>'+tabsHtml();
+  bindTabs();
+  document.querySelectorAll('[data-cat]').forEach(function(b){b.onclick=function(){state.videoCat=b.getAttribute('data-cat');renderVideos();};});
+  document.getElementById('vRefresh').onclick=function(){toast('更新公开片源中…');
+    api('/api/videos/refresh',{method:'POST',body:{}}).then(function(){toast('已更新');renderVideos();}).catch(function(e){toast(e.message);});};
+  document.getElementById('vUpload').onclick=function(){
+    var pick=document.getElementById('filePick');pick.accept='video/*';pick.value='';
+    pick.onchange=function(){
+      var f=pick.files[0];if(!f)return;
+      var box=document.getElementById('vUp');
+      box.innerHTML='<div class="progress"><i id="vBar"></i></div><div class="small" id="vPct">上传中 0%</div>';
+      uploadFile(f,function(pct){var b=document.getElementById('vBar'),t=document.getElementById('vPct');
+        if(b)b.style.width=pct+'%';if(t)t.textContent='上传中 '+pct+'%（勿关页面）';})
+      .then(function(up){return api('/api/videos',{method:'POST',body:{title:document.getElementById('vTitle').value||f.name,
+        category:document.getElementById('vCat').value,media_key:up.media_key,media_mime:up.mime}});})
+      .then(function(){toast('视频已发布');renderVideos();}).catch(function(e){toast(e.message);});
+    };pick.click();
+  };
+  api('/api/videos?cat='+encodeURIComponent(cur)).then(function(d){
+    var el=document.getElementById('videoList');
+    if(!d.videos.length){el.innerHTML='<div class="card">这个分类还没有视频，点自动更新或上传。</div>';return;}
+    el.innerHTML=d.videos.map(function(v){
+      var player=v.media_url?'<video src="'+esc(v.media_url)+'" controls playsinline preload="metadata"></video>'
+        :'<iframe src="'+esc(v.embed_url)+'" allowfullscreen loading="lazy"></iframe>';
+      var comments=v.comments.map(function(c){return '<div class="comment"><b>'+esc(c.author_name)+'：</b><span'+(c.color?' style="color:'+esc(c.color)+'"':'')+'>'+esc(c.content)+'</span>'+(c.voice_key?'<audio src="/media/'+esc(c.voice_key)+'" controls style="width:180px;vertical-align:middle"></audio>':'')+(c.media_key&&c.media_type==='image'?'<img src="/media/'+esc(c.media_key)+'" style="max-width:160px;border-radius:10px;display:block">':'')+(c.media_key&&c.media_type==='video'?'<video src="/media/'+esc(c.media_key)+'" controls style="max-width:220px;border-radius:10px;display:block"></video>':'')+'</div>';}).join('');
+      return '<div class="card vid"><div style="font-weight:700">'+esc(v.title)+'</div>'
+      +'<div class="small" style="text-align:left;margin:4px 0 8px">'+esc(v.category)+' · '+esc(v.author_name)+' · '+fmtTime(v.created_at)+'</div>'
+      +player+'<div class="actions" style="display:flex;gap:16px;margin-top:10px">'
+      +'<button data-vlike="'+v.id+'" style="background:none;color:#cdd8ff">'+(v.liked?'❤️':'🤍')+' '+v.like_count+'</button>'
+      +'<button data-vcomment="'+v.id+'" style="background:none;color:#cdd8ff">💬 评论</button></div>'+comments+'</div>';
+    }).join('');
+    el.querySelectorAll('[data-vlike]').forEach(function(b){b.onclick=function(){
+      api('/api/videos/'+b.getAttribute('data-vlike')+'/like',{method:'POST',body:{}}).then(renderVideos).catch(function(e){toast(e.message);});};});
+    el.querySelectorAll('[data-vcomment]').forEach(function(b){b.onclick=function(){
+      var t=prompt('写评论');if(!t)return;
+      api('/api/videos/'+b.getAttribute('data-vcomment')+'/comments',{method:'POST',body:{content:t}}).then(renderVideos).catch(function(e){toast(e.message);});};});
+  }).catch(function(e){toast(e.message);});
+}
+/* WebRTC 通话：信令走服务器轮询 */
+function callUi(title,kind){
+  var old=document.getElementById('callBox');if(old)old.remove();
+  var d=document.createElement('div');d.className='callbox';d.id='callBox';
+  d.innerHTML='<div style="font-size:24px;font-weight:800">'+esc(title)+'</div>'
+  +'<div class="small" id="callState">连接中…</div>'
+  +(kind==='video'?'<video id="remoteVideo" autoplay playsinline></video><video id="localVideo" class="local" autoplay muted playsinline></video>':'<audio id="remoteVideo" autoplay></audio>')
+  +'<div style="display:flex;gap:12px"><button class="pill" id="callMute">🎤 静音</button>'
+  +'<button class="sendbtn" id="callHang" style="background:#e53935;color:#fff">挂断</button></div>';
+  document.body.appendChild(d);
+  document.getElementById('callHang').onclick=function(){endCall(true);};
+  document.getElementById('callMute').onclick=function(){
+    if(state.localStream)state.localStream.getAudioTracks().forEach(function(t){t.enabled=!t.enabled;});
+    toast('已切换静音');};
+}
+function endCall(notify){
+  if(state.callTimer){clearInterval(state.callTimer);state.callTimer=null;}
+  if(state.pc){try{state.pc.close();}catch(e){}state.pc=null;}
+  if(state.localStream){state.localStream.getTracks().forEach(function(t){t.stop();});state.localStream=null;}
+  if(notify&&state.call)api('/api/calls/'+state.call.id,{method:'POST',body:{status:'ended'}}).catch(function(){});
+  state.call=null;state.seenIce={};
+  var d=document.getElementById('callBox');if(d)d.remove();
+}
+function setupPc(callId,kind){
+  var pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  state.pc=pc;state.seenIce={};
+  pc.onicecandidate=function(e){if(e.candidate)api('/api/calls/'+callId,{method:'POST',body:{candidate:e.candidate}}).catch(function(){});};
+  pc.ontrack=function(e){var v=document.getElementById('remoteVideo');if(v)v.srcObject=e.streams[0];
+    var st=document.getElementById('callState');if(st)st.textContent='通话中';};
+  return navigator.mediaDevices.getUserMedia({audio:true,video:kind==='video'}).then(function(stream){
+    state.localStream=stream;
+    stream.getTracks().forEach(function(t){pc.addTrack(t,stream);});
+    var lv=document.getElementById('localVideo');if(lv)lv.srcObject=stream;
+    return pc;
+  });
+}
+function pollCall(callId,isCaller){
+  if(state.callTimer)clearInterval(state.callTimer);
+  state.callTimer=setInterval(function(){
+    api('/api/calls/'+callId).then(function(d){
+      var c=d.call;
+      if(c.status==='rejected'||c.status==='ended'){toast(c.status==='rejected'?'对方拒绝了':'通话结束');endCall(false);return;}
+      if(isCaller&&c.answer&&state.pc&&!state.pc.currentRemoteDescription){
+        state.pc.setRemoteDescription(new RTCSessionDescription(c.answer)).catch(function(){});
+        var st=document.getElementById('callState');if(st)st.textContent='对方已接听';
+      }
+      (c.ice||[]).forEach(function(it){
+        if(state.seenIce[it.id])return;state.seenIce[it.id]=1;
+        if(state.pc)state.pc.addIceCandidate(new RTCIceCandidate(it.candidate)).catch(function(){});
+      });
+    }).catch(function(){});
+  },2000);
+}
+function startCall(kind){
+  if(!state.room){toast('先进入聊天');return;}
+  callUi((kind==='video'?'📹 视频通话':'📞 语音通话')+' · '+state.room.name,kind);
+  var pcRef=null;
+  setupPc(0,kind).then(function(pc){
+    pcRef=pc;return pc.createOffer();
+  }).then(function(offer){
+    return pcRef.setLocalDescription(offer).then(function(){return offer;});
+  }).then(function(offer){
+    return api('/api/calls',{method:'POST',body:{room_id:state.room.id,kind:kind,offer:offer}});
+  }).then(function(d){
+    state.call={id:d.call_id};
+    /* 把已收集的 ICE 改发到正式 call */
+    pcRef.onicecandidate=function(e){if(e.candidate)api('/api/calls/'+d.call_id,{method:'POST',body:{candidate:e.candidate}}).catch(function(){});};
+    var st=document.getElementById('callState');if(st)st.textContent='呼叫中，等对方接听…';
+    pollCall(d.call_id,true);
+  }).catch(function(e){toast('通话失败：'+e.message);endCall(false);});
+}
+function acceptCall(c){
+  callUi((c.kind==='video'?'📹 视频通话':'📞 语音通话')+' · '+c.caller_name,c.kind);
+  state.call={id:c.id};
+  setupPc(c.id,c.kind).then(function(pc){
+    return pc.setRemoteDescription(new RTCSessionDescription(c.offer)).then(function(){return pc.createAnswer();})
+    .then(function(ans){return pc.setLocalDescription(ans).then(function(){return ans;});});
+  }).then(function(ans){
+    return api('/api/calls/'+c.id,{method:'POST',body:{answer:ans,status:'accepted'}});
+  }).then(function(){pollCall(c.id,false);})
+  .catch(function(e){toast('接听失败：'+e.message);endCall(true);});
+}
+function checkIncoming(){
+  if(!state.token||state.call)return;
+  api('/api/calls/incoming').then(function(d){
+    if(!d.call||state.call)return;
+    var c=d.call;
+    if(confirm(c.caller_name+' 发起'+(c.kind==='video'?'视频':'语音')+'通话，接听吗？'))acceptCall(c);
+    else api('/api/calls/'+c.id,{method:'POST',body:{status:'rejected'}}).catch(function(){});
+  }).catch(function(){});
+}
+setInterval(checkIncoming,4000);
+
+
 /* 启动：有 token 先验证 */
+try{
 if(state.token){
   api('/api/me').then(function(d){state.me=d.user;renderMain();})
-  .catch(function(){state.token='';localStorage.removeItem('xl_token');renderAuth('login');});
+  .catch(function(){state.token='';store.remove('xl_token');renderAuth('login');});
 }else{
   renderAuth('login');
+}
+}catch(e){
+  document.getElementById('app').innerHTML='<h1>✨ 星聊</h1><div class="sub">打开时出了点问题</div><div class="card"><div class="small">'+esc(e&&e.message?e.message:String(e))+'</div><button class="btn" onclick="location.reload()">刷新重试</button></div>';
 }
 </script></body></html>`;
