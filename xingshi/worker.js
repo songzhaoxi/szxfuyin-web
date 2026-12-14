@@ -268,6 +268,25 @@ async function handleReset(request, env){
   return json({ ok:true, message:"密码已重置，请用新密码登录", recovery_code: recoveryCode,
     recovery_hint:"这是新的恢复码，请保存好，旧恢复码已作废" });
 }
+// 登录后改密码：验旧密码，改后其他设备旧会话失效，当前会话保留
+async function handleChangePassword(request, env, user){
+  const b = await bodyJson(request);
+  const oldPass = String(b.old_password || b.current_password || "");
+  const newPass = String(b.new_password || b.password || "");
+  const confirm = String(b.confirm_password || b.confirm || "");
+  if(!oldPass) return err("请填旧密码");
+  if(newPass.length < 6) return err("新密码至少 6 位");
+  if(confirm && confirm !== newPass) return err("两次输入的新密码不一样");
+  if(newPass === oldPass) return err("新密码不能和旧密码一样");
+  const oldHash = await hashPassword(oldPass, user.salt);
+  if(oldHash !== user.pass_hash) return err("旧密码不对", 401);
+  const salt = randHex(16), hash = await hashPassword(newPass, salt);
+  await env.DB.prepare("UPDATE users SET pass_hash=?, salt=? WHERE id=?").bind(hash, salt, user.id).run();
+  const h = request.headers.get("authorization") || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : "";
+  await env.DB.prepare("DELETE FROM sessions WHERE user_id=? AND token<>?").bind(user.id, token).run();
+  return json({ ok:true, message:"密码已修改，其他设备已退出登录，当前设备保持登录" });
+}
 
 
 // ---- 各大平台账号登录 OAuth ----
@@ -737,7 +756,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"2.1.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"2.2.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/oauth-setup") return oauthSetupPage(request, env);
       if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
@@ -770,6 +789,7 @@ export default {
         return json({ ok:true, user:me });
       }
       if(path === "/api/profile" && request.method === "POST") return handleSaveProfile(request, env, user);
+      if((path === "/api/auth/change-password" || path === "/api/change-password") && request.method === "POST") return handleChangePassword(request, env, user);
       if(path === "/api/auth/recovery-code" && request.method === "POST"){
         const code = await setRecovery(env, user.id);
         return json({ ok:true, recovery_code:code, recovery_hint:"请保存恢复码，只显示这一次，旧恢复码已作废" });
@@ -988,6 +1008,7 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
   <label id="authAccountLabel">邮箱</label><input type="email" id="authEmail" placeholder="邮箱" autocomplete="username">
   <div id="bindRow" style="display:none"><label id="bindLabel">绑定手机号（可选，绑了两种都能登录）</label><input type="tel" id="authBind" placeholder="可选"></div>
   <label>密码</label><input type="password" id="authPass" placeholder="至少 6 位" autocomplete="current-password">
+  <p class="hint" id="authSmsNote" style="display:none">📱 手机号注册不用短信验证码：短信验证码服务还没开通（发短信要付费短信服务），现在手机号＋密码直接注册；注册成功会给恢复码，忘记密码用恢复码重置。短信开通后注册/找回会加验证码。</p>
   <button class="bigbtn" id="authGo" style="width:100%">登录</button>
   <p style="display:flex;justify-content:space-between;margin-top:14px">
     <button class="ghostbtn" id="authSwitch">没有账号？去注册</button>
@@ -1196,6 +1217,7 @@ function paintAuth(){
   $("authTypePhone").style.background = authType==="phone" ? "rgba(255,215,106,.35)" : "";
   $("authTypeEmail").textContent = authMode==="register" ? "📧 邮箱注册" : "📧 邮箱登录";
   $("authTypePhone").textContent = authMode==="register" ? "📱 手机号注册" : "📱 手机号登录";
+  $("authSmsNote").style.display = authType==="phone" ? "block" : "none";
 }
 $("authSwitch").onclick = function(){ authMode = authMode==="login" ? "register" : "login"; paintAuth(); };
 $("authTypeEmail").onclick = function(){ authType = "email"; paintAuth(); };
@@ -1455,6 +1477,13 @@ function openProfile(userId){
       (u.bio ? '<div>'+esc(u.bio)+'</div>' : "") +
       '<div class="stats"><div><b>'+d.stats.following+'</b>关注</div><div><b>'+d.stats.followers+'</b>粉丝</div><div><b>'+d.stats.likes_received+'</b>获赞</div></div>' +
       (isMe ? '<div class="row" style="margin:6px 0"><input type="text" id="cityInput" placeholder="你的城市（同城用）" value="'+esc(u.city||"")+'"><button class="sendbtn" id="citySave">保存城市</button></div>' +
+              '<div style="margin:10px 0;text-align:left"><button class="ghostbtn" id="changePassToggle" style="width:100%">🔑 修改密码</button>' +
+              '<div id="changePassBox" style="display:none;margin-top:10px">' +
+              '<label>旧密码</label><input type="password" id="oldPass" placeholder="现在的密码" autocomplete="current-password">' +
+              '<label>新密码</label><input type="password" id="newPass" placeholder="至少 6 位" autocomplete="new-password">' +
+              '<label>确认新密码</label><input type="password" id="confirmPass" placeholder="再输一次新密码" autocomplete="new-password">' +
+              '<button class="bigbtn" id="changePassGo" style="width:100%">确认修改密码</button>' +
+              '<p class="hint">改完其他设备自动退出登录，这台手机保持登录。忘记旧密码就退出后点「忘记密码」用恢复码重置。</p></div></div>' +
               '<button class="ghostbtn" id="logoutBtn">退出登录</button>'
             : '<button class="bigbtn" id="profileFollow">'+(d.following?"已关注":"＋ 关注")+'</button>') +
       '</div>' +
@@ -1485,6 +1514,24 @@ function openProfile(userId){
       if(!requireLogin()) return;
       api("/api/users/"+u.id+"/follow", { method:"POST", body:{} }).then(function(){ openProfile(u.id); })
         .catch(function(e){ toast(e.message); });
+    };
+    var cpt = $("changePassToggle");
+    if(cpt) cpt.onclick = function(){
+      var box = $("changePassBox");
+      box.style.display = box.style.display==="none" ? "block" : "none";
+    };
+    var cpg = $("changePassGo");
+    if(cpg) cpg.onclick = function(){
+      var oldP = $("oldPass").value, newP = $("newPass").value, confP = $("confirmPass").value;
+      if(!oldP) return toast("请填旧密码");
+      if(newP.length < 6) return toast("新密码至少 6 位");
+      if(newP !== confP) return toast("两次输入的新密码不一样");
+      api("/api/auth/change-password", { method:"POST", body:{ old_password:oldP, new_password:newP, confirm_password:confP } })
+        .then(function(d){
+          toast(d.message || "密码已修改");
+          $("oldPass").value = ""; $("newPass").value = ""; $("confirmPass").value = "";
+          $("changePassBox").style.display = "none";
+        }).catch(function(e){ toast(e.message); });
     };
     var lb = $("logoutBtn");
     if(lb) lb.onclick = function(){
