@@ -42,6 +42,7 @@ small a{color:#a8925f}
     "https://raw.githubusercontent.com/songzhaoxi/szxfuyin.com/main/fuyin-app/index.html",
     "https://cdn.jsdelivr.net/gh/songzhaoxi/szxfuyin.com@main/fuyin-app/index.html"
   ];
+  function buildKey(b){var m=String(b).match(/(\d{8})-(\d{3,4})/);return m?+(m[1]+("0000"+m[2]).slice(-4)):0;}
   function buildOf(html){
     var m=html.match(/FY_BUILD='([^']+)'/g);
     if(!m||!m.length)return "";
@@ -76,7 +77,7 @@ small a{color:#a8925f}
   // once a current build has arrived and at least half the sources settled.
   SOURCES.forEach(function(url){
     fetchOne(url).then(function(res){
-      if(!best||res.build>best.build)best=res;
+      if(!best||buildKey(res.build)>buildKey(best.build)||(buildKey(res.build)===buildKey(best.build)&&res.build>best.build))best=res;
     }).catch(function(){}).then(function(){
       settled++;
       if(settled>=SOURCES.length)finish();
