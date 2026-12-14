@@ -6,7 +6,7 @@
 // 部署形态：一个 Cloudflare Worker（前端+API）+ D1。绑定星聊同一个 D1 即与星聊同账号体系；
 // 媒体切 ≤900KB 分片存 media_chunks（免费方案，不用 R2、不绑卡），播放支持 Range。
 
-const PART_SIZE = 900 * 1024;
+const PART_SIZE = 1536 * 1024; // 1.5MB 大分片（D1 单行上限 2MB 内），请求数比 900KB 少约 40%
 const MAX_FILE = 200 * 1024 * 1024;
 const EFFECTS = ["天使之翼","白鸽橄榄","伯利恒之星","圣灵火焰","彩虹之约","挪亚方舟","生命河","金色号角","橄榄枝环","新耶路撒冷","晨星之光","恩典雨露"];
 const MIME_OK = ["video/mp4","video/webm","video/quicktime","image/jpeg","image/png","image/webp","image/gif"];
@@ -49,7 +49,8 @@ async function ensureSchema(env){
     "CREATE TABLE IF NOT EXISTS xingshi_follows (follower_id INTEGER NOT NULL, followee_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (follower_id, followee_id))",
     "CREATE TABLE IF NOT EXISTS xingshi_favorites (video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (video_id, user_id))"
   ];
-  for(const s of stmts) await env.DB.prepare(s).run();
+  if(env.DB.batch) await env.DB.batch(stmts.map(q=>env.DB.prepare(q)));
+  else for(const q of stmts) await env.DB.prepare(q).run();
   schemaReady = true;
 }
 
@@ -114,13 +115,14 @@ async function handleUploadInit(request, env, user){
   return json({ ok:true, upload_id:key, media_key:key, part_size:PART_SIZE, parts });
 }
 async function handleUploadPart(request, env, user, key, partNo){
-  const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND user_id=? AND status='uploading'").bind(key, user.id).first();
-  if(!f) return err("上传会话不存在或已完成", 404);
-  if(partNo < 1 || partNo > f.parts) return err("分片序号不对");
   const buf = new Uint8Array(await request.arrayBuffer());
   if(buf.length === 0 || buf.length > PART_SIZE) return err("分片大小不对");
-  await env.DB.prepare("INSERT OR REPLACE INTO media_chunks (media_key,part_number,data,size) VALUES (?,?,?,?)")
-    .bind(key, partNo, buf, buf.length).run();
+  // 一条 SQL 完成归属校验+写入（旧版每片先 SELECT 再 INSERT，两次 D1 往返）
+  const r = await env.DB.prepare(
+    "INSERT OR REPLACE INTO media_chunks (media_key,part_number,data,size) SELECT ?,?,?,? " +
+    "WHERE EXISTS (SELECT 1 FROM media_files WHERE media_key=? AND user_id=? AND status='uploading' AND ? BETWEEN 1 AND parts AND ?<=part_size)")
+    .bind(key, partNo, buf, buf.length, key, user.id, partNo, buf.length).run();
+  if(!r.meta || !r.meta.changes) return err("上传会话不存在或分片序号不对", 404);
   return json({ ok:true, part:partNo });
 }
 async function handleUploadComplete(env, user, key){
@@ -216,11 +218,19 @@ async function handlePublish(request, env, user){
   let tags = Array.isArray(b.tags) ? b.tags : String(b.tags||"").split(/[,，#\s]+/);
   tags = [...new Set(tags.map(t=>String(t).trim().replace(/^#/,"").slice(0,24)).filter(Boolean))].slice(0,8);
   if(!title && !caption) return err("写个标题或文案吧");
-  let mediaKey = null, mediaType = "video", mediaMime = null, externalUrl = null;
+  let mediaKey = null, mediaType = "video", mediaMime = null, externalUrl = null, needComplete = false;
   if(b.media_key){
-    const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND user_id=? AND status='done'")
+    // 合并 complete：分片传完直接发布，省掉单独 complete 往返
+    const f = await env.DB.prepare(
+      "SELECT f.*, (SELECT COUNT(*) FROM media_chunks c WHERE c.media_key=f.media_key) AS got_parts," +
+      " (SELECT COALESCE(SUM(size),0) FROM media_chunks c WHERE c.media_key=f.media_key) AS got_size" +
+      " FROM media_files f WHERE f.media_key=? AND f.user_id=? AND f.status IN ('done','uploading')")
       .bind(String(b.media_key), user.id).first();
     if(!f) return err("视频还没上传完");
+    if(f.status !== "done"){
+      if(f.got_parts !== f.parts || f.got_size !== f.total_size) return err("分片还没传完（"+f.got_parts+"/"+f.parts+"），请重试");
+      needComplete = true;
+    }
     mediaKey = f.media_key; mediaMime = f.mime;
     mediaType = f.mime && f.mime.startsWith("image/") ? "image" : "video";
   } else if(b.external_url){
@@ -228,12 +238,24 @@ async function handlePublish(request, env, user){
     if(!/^https:\/\/[^\s]+$/.test(u)) return err("外链必须是 https 直链（只接你有权的合法公开片源）");
     externalUrl = u.slice(0,1000);
   } else return err("先上传视频/图片，或填合法公开片源直链");
-  const res = await env.DB.prepare(
+  const createdAt = now();
+  const stmts = [];
+  if(needComplete) stmts.push(env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(mediaKey));
+  stmts.push(env.DB.prepare(
     "INSERT INTO xingshi_videos (user_id,title,caption,tags,bible_ref,effect,media_key,media_type,media_mime,external_url,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-    .bind(user.id, title, caption, tags.join(","), bibleRef, effect, mediaKey, mediaType, mediaMime, externalUrl, now()).run();
-  await env.DB.prepare("UPDATE users SET xp=xp+20 WHERE id=?").bind(user.id).run();
-  const row = await env.DB.prepare(VIDEO_SELECT + " WHERE v.id=?").bind(user.id, user.id, user.id, res.meta.last_row_id).first();
-  return json({ ok:true, video: videoOut(row) });
+    .bind(user.id, title, caption, tags.join(","), bibleRef, effect, mediaKey, mediaType, mediaMime, externalUrl, createdAt));
+  stmts.push(env.DB.prepare("UPDATE users SET xp=xp+20 WHERE id=?").bind(user.id));
+  let results;
+  if(env.DB.batch) results = await env.DB.batch(stmts);
+  else { results = []; for(const q of stmts) results.push(await q.run()); }
+  const insertRes = results[needComplete ? 1 : 0];
+  // 直接组装返回，不再回查一遍（发布后立即返回）
+  return json({ ok:true, video: videoOut({
+    id: insertRes.meta.last_row_id, title, caption, tags: tags.join(","), bible_ref: bibleRef, effect,
+    media_key: mediaKey, media_type: mediaType, external_url: externalUrl, views:0, shares:0, created_at: createdAt,
+    like_count:0, comment_count:0, favorite_count:0, liked:0, favorited:0, following_author:0,
+    author_id: user.id, author_name: user.name, author_no: user.xingyu_no, author_style: user.name_style,
+    author_xp: (user.xp||0)+20, author_avatar: user.avatar_key }) });
 }
 
 async function toggle(env, table, videoId, userId){
@@ -303,7 +325,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"1.0.0", db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"1.1.0", db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/api/register" && request.method === "POST") return handleRegister(request, env);
       if(path === "/api/login" && request.method === "POST") return handleLogin(request, env);
@@ -456,9 +478,9 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
 
 <div class="sheet" id="publishSheet"><div class="panel">
   <h3>发布到星视</h3>
-  <label>选择视频或图片（MP4/WebM/MOV/JPG/PNG，单文件 ≤200MB，长视频先压缩）</label>
+  <label>选择视频或图片（选好就自动开始上传，填标题时后台传；图片自动压缩，视频并行加速上传，单文件 ≤200MB）</label>
   <input type="file" id="pubFile" accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp,image/gif" style="margin-bottom:12px">
-  <div class="progress" id="pubProgress"><i></i></div>
+  <div class="progress" id="pubProgress"><i></i></div><p class="hint" id="pubProgressText" style="display:none"></p>
   <label>或填你有权的合法公开片源 https 直链（不接盗版）</label>
   <input type="text" id="pubExternal" placeholder="https://…/video.mp4">
   <label>标题</label><input type="text" id="pubTitle" placeholder="比如：创世纪第一章 · 神说要有光">
@@ -605,40 +627,120 @@ $("effectChips").addEventListener("click", function(ev){
     c.className = "chip" + (c.getAttribute("data-effect")===state.effect ? " on" : "");
   });
 });
+function fmtMB(n){ return (n/1048576).toFixed(1) + "MB"; }
+function showProgress(doneBytes, totalBytes, startedAt, label){
+  var bar = $("pubProgress"), txt = $("pubProgressText");
+  bar.style.display = "block"; txt.style.display = "block";
+  var pct = totalBytes ? Math.min(100, Math.round(doneBytes/totalBytes*100)) : 0;
+  bar.querySelector("i").style.width = pct + "%";
+  var secs = Math.max(0.1, (Date.now()-startedAt)/1000), speed = doneBytes/secs;
+  var eta = speed > 0 && doneBytes < totalBytes ? Math.ceil((totalBytes-doneBytes)/speed) : 0;
+  txt.textContent = (label||"上传中") + " " + pct + "% · " + fmtMB(doneBytes) + " / " + fmtMB(totalBytes) +
+    (speed > 0 ? " · " + fmtMB(speed) + "/s" : "") + (eta ? " · 还剩约 " + eta + " 秒" : "");
+  return pct;
+}
+function hideProgress(){ $("pubProgress").style.display = "none"; $("pubProgressText").style.display = "none"; }
+// 图片预压缩：大图缩到 1080 宽内转 JPEG，通常小 5-10 倍，上传快很多
+function compressImage(file){
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 700*1024 || !window.createImageBitmap)
+    return Promise.resolve(file);
+  return createImageBitmap(file).then(function(bmp){
+    var scale = Math.min(1, 1080/bmp.width, 1920/bmp.height);
+    var canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width*scale); canvas.height = Math.round(bmp.height*scale);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    return new Promise(function(resolve){
+      canvas.toBlob(function(blob){
+        if(blob && blob.size < file.size)
+          resolve(new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type:"image/jpeg" }));
+        else resolve(file);
+      }, "image/jpeg", 0.82);
+    });
+  }).catch(function(){ return file; });
+}
+// 并行分片上传（4 路并发 + 真实字节进度 + 失败自动重试），旧版是 900KB 逐片串行
 function uploadFile(file){
+  var startedAt = Date.now();
+  showProgress(0, file.size, startedAt, "准备上传");
   return api("/api/upload/init", { method:"POST", body:{ filename:file.name, mime:file.type, size:file.size } }).then(function(init){
-    var bar = $("pubProgress"); bar.style.display = "block";
-    var fill = bar.querySelector("i"), chain = Promise.resolve();
-    for(var i=0;i<init.parts;i++){
-      (function(idx){
-        chain = chain.then(function(){
-          var blob = file.slice(idx*init.part_size, Math.min(file.size,(idx+1)*init.part_size));
-          return fetch("/api/upload/"+encodeURIComponent(init.upload_id)+"/part/"+(idx+1), {
-            method:"PUT", headers:{ "authorization":"Bearer "+state.token }, body:blob
-          }).then(function(r){ return r.json(); }).then(function(d){
-            if(d.ok===false) throw new Error(d.error||"上传失败");
-            fill.style.width = Math.round((idx+1)/init.parts*100) + "%";
-          });
-        });
-      })(i);
+    var loaded = new Array(init.parts).fill(0), next = 0, lastShown = 0;
+    function report(){
+      var t = Date.now(); if(t - lastShown < 200) return; lastShown = t;
+      var sum = 0; for(var i=0;i<loaded.length;i++) sum += loaded[i];
+      showProgress(Math.min(sum, file.size), file.size, startedAt, "上传中");
     }
-    return chain.then(function(){
-      return api("/api/upload/"+encodeURIComponent(init.upload_id)+"/complete", { method:"POST", body:{} });
-    }).then(function(done){ bar.style.display="none"; fill.style.width="0"; return done.media_key; });
+    function sendPart(idx, attempt){
+      return new Promise(function(resolve, reject){
+        var blob = file.slice(idx*init.part_size, Math.min(file.size,(idx+1)*init.part_size));
+        var xhr = new XMLHttpRequest();
+        xhr.open("PUT", "/api/upload/"+encodeURIComponent(init.upload_id)+"/part/"+(idx+1));
+        xhr.setRequestHeader("authorization", "Bearer " + state.token);
+        xhr.upload.onprogress = function(e){ loaded[idx] = e.loaded; report(); };
+        xhr.onload = function(){
+          var d = null; try{ d = JSON.parse(xhr.responseText); }catch(e){}
+          if(xhr.status >= 200 && xhr.status < 300 && d && d.ok !== false){
+            loaded[idx] = blob.size; report(); resolve();
+          } else reject(new Error((d && d.error) || "上传失败"));
+        };
+        xhr.onerror = function(){ reject(new Error("网络中断")); };
+        xhr.send(blob);
+      }).catch(function(e){
+        if(attempt >= 3) throw e;
+        loaded[idx] = 0;
+        return new Promise(function(r){ setTimeout(r, 600*attempt); }).then(function(){ return sendPart(idx, attempt+1); });
+      });
+    }
+    function worker(){
+      if(next >= init.parts) return Promise.resolve();
+      var idx = next++;
+      return sendPart(idx, 1).then(worker);
+    }
+    var lanes = [];
+    for(var i=0;i<Math.min(4, init.parts);i++) lanes.push(worker());
+    return Promise.all(lanes).then(function(){
+      showProgress(file.size, file.size, startedAt, "上传完成，发布中");
+      return init.upload_id; // 发布接口合并校验分片，不再单独 complete
+    });
   });
 }
+// 选好文件立刻后台预上传，填标题文案的时间不浪费；点发布时基本已传完
+var preUpload = null;
+$("pubFile").addEventListener("change", function(){
+  var file = $("pubFile").files[0];
+  preUpload = null; hideProgress();
+  if(!file || !state.token) return;
+  var rec = { file: file, mediaKey: null, error: null, promise: null };
+  rec.promise = compressImage(file).then(function(f){
+    if(f !== file) toast("图片已压缩 " + fmtMB(file.size) + " → " + fmtMB(f.size));
+    return uploadFile(f);
+  }).then(function(key){ rec.mediaKey = key; return key; })
+    .catch(function(e){ rec.error = e; throw e; });
+  rec.promise.catch(function(e){ toast("上传失败：" + e.message + "，点发布可重试"); });
+  preUpload = rec;
+});
 $("pubGo").onclick = function(){
   var file = $("pubFile").files[0], external = $("pubExternal").value.trim();
   if(!file && !external){ toast("先选视频/图片，或填合法公开片源直链"); return; }
-  $("pubGo").disabled = true; $("pubGo").textContent = file ? "上传中…" : "发布中…";
-  var prep = file ? uploadFile(file) : Promise.resolve(null);
+  $("pubGo").disabled = true;
+  $("pubGo").textContent = file && !(preUpload && preUpload.mediaKey) ? "上传中…" : "发布中…";
+  var prep;
+  if(!file) prep = Promise.resolve(null);
+  else if(preUpload && preUpload.file === file && !preUpload.error) prep = preUpload.promise;
+  else prep = compressImage(file).then(uploadFile);
   prep.then(function(mediaKey){
+    $("pubGo").textContent = "发布中…";
     return api("/api/videos", { method:"POST", body:{
       title: $("pubTitle").value.trim(), caption: $("pubCaption").value.trim(),
       tags: $("pubTags").value.trim(), bible_ref: $("pubBible").value.trim(),
       effect: state.effect, media_key: mediaKey, external_url: external || null } });
-  }).then(function(){
-    closeSheet("publishSheet"); toast("发布成功 ✦"); setTab("foryou");
+  }).then(function(d){
+    closeSheet("publishSheet"); toast("发布成功 ✦");
+    // 立即把新视频插到推荐流顶部，不再重新拉一遍信息流
+    state.tab = "foryou";
+    $("tabForYou").className = "tab on"; $("tabFollowing").className = "tab";
+    if(d.video) state.videos.unshift(d.video);
+    renderFeed(); $("feed").scrollTop = 0;
+    $("pubFile").value = ""; preUpload = null; hideProgress();
   }).catch(function(e){ toast(e.message); }).then(function(){
     $("pubGo").disabled = false; $("pubGo").textContent = "发布";
   });
