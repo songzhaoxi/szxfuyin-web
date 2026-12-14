@@ -410,7 +410,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"2.0.0", features:["foryou","following","city","live","friends","messages","share","cover"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"2.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/api/register" && request.method === "POST") return handleRegister(request, env);
       if(path === "/api/login" && request.method === "POST") return handleLogin(request, env);
@@ -657,12 +657,25 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
 
 <div class="sheet" id="shareSheet"><div class="panel">
   <h3>分享<button class="closeX" onclick="closeSheet('shareSheet')">✕</button></h3>
-  <div class="sharegrid">
+  <div class="sharegrid" id="shareGrid">
+    <button data-platform="wechat"><span>💬</span>微信</button>
+    <button data-platform="douyin"><span>🎵</span>抖音</button>
+    <button data-platform="kuaishou"><span>⚡</span>快手</button>
+    <button data-platform="weibo"><span>👁</span>微博</button>
+    <button data-platform="bilibili"><span>📺</span>B站</button>
+    <button data-platform="youtube"><span>▶️</span>YouTube</button>
+    <button data-platform="tiktok"><span>🎶</span>TikTok</button>
+    <button data-platform="x"><span>𝕏</span>X</button>
+    <button data-platform="facebook"><span>f</span>Facebook</button>
+    <button data-platform="instagram"><span>📷</span>Instagram</button>
+    <button data-platform="qq"><span>🐧</span>QQ</button>
+    <button data-platform="whatsapp"><span>📞</span>WhatsApp</button>
+    <button data-platform="telegram"><span>✈️</span>Telegram</button>
     <button id="shareCopy"><span>🔗</span>复制链接</button>
-    <button id="shareSystem"><span>↗</span>分享到…</button>
-    <button id="shareFriends"><span>👥</span>朋友</button>
-    <button id="shareReport"><span>✦</span>星视</button>
+    <button id="shareSystem"><span>↗</span>系统分享</button>
+    <button id="shareFriends"><span>👥</span>星视朋友</button>
   </div><p class="hint" id="shareHint"></p>
+  <p class="hint">微信/抖音/快手/B站/Instagram 没有网页一键分享：点它们会自动复制链接并打开对应平台，粘贴发送即可。微博/X/Facebook/QQ/WhatsApp/Telegram 直接打开分享页。</p>
 </div></div>
 <div class="sheet" id="liveSheet"><div class="panel" id="livePanel"></div></div>
 <div class="sheet" id="profileSheet"><div class="panel" id="profilePanel"></div></div>
@@ -1041,7 +1054,38 @@ $("shareSystem").onclick = function(){
   countShare(); closeSheet("shareSheet");
 };
 $("shareFriends").onclick = function(){ closeSheet("shareSheet"); openFriends(); };
-$("shareReport").onclick = function(){ toast("星视 · 福音短视频 ✦ 愿平安与你同在"); closeSheet("shareSheet"); };
+// 各大平台分享：有官方分享链接的直达，没有的复制链接+打开平台粘贴
+var PLATFORMS = {
+  wechat:    { name:"微信",      open:"https://weixin.qq.com/", copyFirst:true },
+  douyin:    { name:"抖音",      open:"https://www.douyin.com/", copyFirst:true },
+  kuaishou:  { name:"快手",      open:"https://www.kuaishou.com/", copyFirst:true },
+  bilibili:  { name:"B站",       open:"https://www.bilibili.com/", copyFirst:true },
+  instagram: { name:"Instagram", open:"https://www.instagram.com/", copyFirst:true },
+  youtube:   { name:"YouTube",   open:"https://www.youtube.com/upload", copyFirst:true },
+  tiktok:    { name:"TikTok",    open:"https://www.tiktok.com/upload", copyFirst:true },
+  weibo:     { name:"微博", share:function(u,t){ return "https://service.weibo.com/share/share.php?url="+u+"&title="+t; } },
+  x:         { name:"X", share:function(u,t){ return "https://twitter.com/intent/tweet?url="+u+"&text="+t; } },
+  facebook:  { name:"Facebook", share:function(u){ return "https://www.facebook.com/sharer/sharer.php?u="+u; } },
+  qq:        { name:"QQ", share:function(u,t){ return "https://connect.qq.com/widget/shareqq/index.html?url="+u+"&title="+t; } },
+  whatsapp:  { name:"WhatsApp", share:function(u,t){ return "https://wa.me/?text="+t+"%20"+u; } },
+  telegram:  { name:"Telegram", share:function(u,t){ return "https://t.me/share/url?url="+u+"&text="+t; } }
+};
+$("shareGrid").addEventListener("click", function(ev){
+  var b = ev.target.closest("[data-platform]"); if(!b) return;
+  var cfg = PLATFORMS[b.getAttribute("data-platform")]; if(!cfg) return;
+  var link = location.origin + "/#video-" + shareVideoId;
+  var title = "星视 · 福音短视频";
+  countShare();
+  if(cfg.share){
+    window.open(cfg.share(encodeURIComponent(link), encodeURIComponent(title)), "_blank");
+    toast("已打开" + cfg.name + "分享页");
+  } else {
+    if(navigator.clipboard) navigator.clipboard.writeText(link).catch(function(){});
+    toast("链接已复制，去" + cfg.name + "粘贴发送");
+    window.open(cfg.open, "_blank");
+  }
+  closeSheet("shareSheet");
+});
 
 // 朋友页
 function openFriends(){
