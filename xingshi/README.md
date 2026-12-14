@@ -58,3 +58,15 @@ wrangler deploy   # 用 song 已登录的 Cloudflare；只新增 xingshi-server 
 ## 下一阶段（等 song 试用后按纠正排）
 
 举报与审核、视频封面抽帧、@提及与通知、直播（需服务器）、转码/HLS（需服务器或付费）、与星聊互跳入口。
+
+## 各大平台账号登录（OAuth）
+
+登录页有 Google/GitHub/X/Facebook/微信/抖音/QQ/微博 入口，邮箱登录保留。
+每个平台要在其开发者后台申请网站应用，回调地址填
+`https://xingshi.szxfuyin.com/api/auth/oauth/<平台>/callback`，
+再把密钥配到 Cloudflare Worker `xingshi-server` 环境变量（Secret）：
+GOOGLE_CLIENT_ID/SECRET、GITHUB_CLIENT_ID/SECRET、X_CLIENT_ID/SECRET、
+FACEBOOK_CLIENT_ID/SECRET、WECHAT_APP_ID/SECRET、DOUYIN_CLIENT_KEY/DOUYIN_CLIENT_SECRET、
+QQ_APP_ID/QQ_APP_KEY、WEIBO_APP_KEY/WEIBO_APP_SECRET。
+未配置的平台显示「待开通」不假登录；开通说明页 https://xingshi.szxfuyin.com/oauth-setup 。
+配置后授权登录自动建号/绑号，与星聊同账号 D1。微信/抖音需企业资质审核，Google/GitHub 免费较快。

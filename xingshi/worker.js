@@ -53,7 +53,9 @@ async function ensureSchema(env){
     "CREATE INDEX IF NOT EXISTS idx_xs_notif ON xingshi_notifications(user_id, id DESC)",
     "CREATE TABLE IF NOT EXISTS xingshi_live_rooms (id INTEGER PRIMARY KEY AUTOINCREMENT, host_id INTEGER NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'live', views INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, ended_at INTEGER)",
     "CREATE TABLE IF NOT EXISTS xingshi_live_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, user_id INTEGER NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS idx_xs_live_msg ON xingshi_live_messages(room_id, id)"
+    "CREATE INDEX IF NOT EXISTS idx_xs_live_msg ON xingshi_live_messages(room_id, id)",
+    "CREATE TABLE IF NOT EXISTS oauth_accounts (provider TEXT NOT NULL, provider_id TEXT NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (provider, provider_id))",
+    "CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT DEFAULT '', expires_at INTEGER NOT NULL)"
   ];
   if(env.DB.batch) await env.DB.batch(stmts.map(q=>env.DB.prepare(q)));
   else for(const q of stmts) await env.DB.prepare(q).run();
@@ -111,6 +113,174 @@ async function handleLogin(request, env){
   const hash = await hashPassword(password, user.salt);
   if(hash !== user.pass_hash) return err("密码不对", 401);
   return json({ ok:true, token: await newSession(env, user.id), user: publicUser(user) });
+}
+
+
+// ---- 各大平台账号登录 OAuth ----
+// 每个平台需 song 在该平台开发者后台申请应用，把 Client ID/Secret 配到 Worker 环境变量（Secret）后才真开通；
+// 未配置时入口显示「待开通」并诚实提示，绝不假登录。申请地址与回调地址见 /oauth-setup 说明页。
+const OAUTH_PROVIDERS = {
+  google:   { label:"Google", icon:"G", idEnv:["GOOGLE_CLIENT_ID"], secretEnv:["GOOGLE_CLIENT_SECRET"], apply:"https://console.cloud.google.com/apis/credentials", note:"Google Cloud 控制台建 OAuth 客户端（Web），免费" },
+  github:   { label:"GitHub", icon:"🐙", idEnv:["GITHUB_CLIENT_ID"], secretEnv:["GITHUB_CLIENT_SECRET"], apply:"https://github.com/settings/developers", note:"GitHub Settings→Developer settings→OAuth Apps，免费" },
+  x:        { label:"X", icon:"𝕏", idEnv:["X_CLIENT_ID","TWITTER_CLIENT_ID"], secretEnv:["X_CLIENT_SECRET","TWITTER_CLIENT_SECRET"], apply:"https://developer.x.com/en/portal/dashboard", note:"X Developer Portal 建 App 开 OAuth 2.0" },
+  facebook: { label:"Facebook", icon:"f", idEnv:["FACEBOOK_CLIENT_ID","FACEBOOK_APP_ID"], secretEnv:["FACEBOOK_CLIENT_SECRET","FACEBOOK_APP_SECRET"], apply:"https://developers.facebook.com/apps", note:"Meta for Developers 建应用加 Facebook 登录" },
+  wechat:   { label:"微信", icon:"💬", idEnv:["WECHAT_APP_ID","WECHAT_CLIENT_ID"], secretEnv:["WECHAT_APP_SECRET","WECHAT_CLIENT_SECRET"], apply:"https://open.weixin.qq.com", note:"微信开放平台网站应用，需企业资质审核" },
+  douyin:   { label:"抖音", icon:"🎵", idEnv:["DOUYIN_CLIENT_KEY","DOUYIN_CLIENT_ID"], secretEnv:["DOUYIN_CLIENT_SECRET"], apply:"https://developer.open-douyin.com", note:"抖音开放平台网站应用，需资质审核" },
+  qq:       { label:"QQ", icon:"🐧", idEnv:["QQ_APP_ID","QQ_CLIENT_ID"], secretEnv:["QQ_APP_KEY","QQ_CLIENT_SECRET"], apply:"https://connect.qq.com", note:"QQ 互联创建网站应用" },
+  weibo:    { label:"微博", icon:"👁", idEnv:["WEIBO_APP_KEY","WEIBO_CLIENT_ID"], secretEnv:["WEIBO_APP_SECRET","WEIBO_CLIENT_SECRET"], apply:"https://open.weibo.com", note:"微博开放平台创建网站应用" }
+};
+function oauthCreds(env, key){
+  const c = OAUTH_PROVIDERS[key]; if(!c) return null;
+  const id = c.idEnv.map(k=>env[k]).find(Boolean), secret = c.secretEnv.map(k=>env[k]).find(Boolean);
+  return (id && secret) ? { id, secret } : null;
+}
+function oauthRedirectUri(request, key){ return new URL(request.url).origin + "/api/auth/oauth/" + key + "/callback"; }
+function b64url(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); }
+async function oauthStart(request, env, key){
+  const c = OAUTH_PROVIDERS[key];
+  if(!c) return err("不支持这个平台", 404);
+  const creds = oauthCreds(env, key);
+  if(!creds) return oauthPendingPage(key);
+  const state = randHex(16);
+  let verifier = "", challenge = "";
+  if(key === "x"){ verifier = b64url(crypto.getRandomValues(new Uint8Array(32)).buffer);
+    challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))); }
+  await env.DB.prepare("INSERT INTO oauth_states (state,provider,verifier,expires_at) VALUES (?,?,?,?)")
+    .bind(state, key, verifier, now()+10*60*1000).run();
+  const ru = encodeURIComponent(oauthRedirectUri(request, key));
+  const urls = {
+    google: "https://accounts.google.com/o/oauth2/v2/auth?client_id="+creds.id+"&redirect_uri="+ru+"&response_type=code&scope="+encodeURIComponent("openid email profile")+"&state="+state,
+    github: "https://github.com/login/oauth/authorize?client_id="+creds.id+"&redirect_uri="+ru+"&scope="+encodeURIComponent("read:user user:email")+"&state="+state,
+    x: "https://twitter.com/i/oauth2/authorize?response_type=code&client_id="+creds.id+"&redirect_uri="+ru+"&scope="+encodeURIComponent("tweet.read users.read")+"&state="+state+"&code_challenge="+challenge+"&code_challenge_method=S256",
+    facebook: "https://www.facebook.com/v19.0/dialog/oauth?client_id="+creds.id+"&redirect_uri="+ru+"&response_type=code&scope="+encodeURIComponent("email,public_profile")+"&state="+state,
+    wechat: "https://open.weixin.qq.com/connect/qrconnect?appid="+creds.id+"&redirect_uri="+ru+"&response_type=code&scope=snsapi_login&state="+state+"#wechat_redirect",
+    douyin: "https://open.douyin.com/platform/oauth/connect?client_key="+creds.id+"&response_type=code&scope=user_info&redirect_uri="+ru+"&state="+state,
+    qq: "https://graph.qq.com/oauth2.0/authorize?response_type=code&client_id="+creds.id+"&redirect_uri="+ru+"&scope=get_user_info&state="+state,
+    weibo: "https://api.weibo.com/oauth2/authorize?client_id="+creds.id+"&response_type=code&redirect_uri="+ru+"&state="+state
+  };
+  return Response.redirect(urls[key], 302);
+}
+function oauthPendingPage(key){
+  const c = OAUTH_PROVIDERS[key];
+  const html = "<!doctype html><html lang=zh><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>"+c.label+" 登录待开通 · 星视</title></head>"+
+  "<body style='font-family:sans-serif;background:#0b1530;color:#fff;padding:28px;line-height:1.8'><h2>"+c.icon+" "+c.label+" 登录待开通</h2>"+
+  "<p>星视这边对接已做好，还差在 "+c.label+" 开发者后台申请应用、把密钥配到服务器，配好就能真登录。现在不能假登录。</p>"+
+  "<p>申请地址：<a style='color:#ffd76a' href='"+c.apply+"'>"+c.apply+"</a><br>"+c.note+"</p>"+
+  "<p>回调地址填：<br><code style='color:#ffd76a'>https://xingshi.szxfuyin.com/api/auth/oauth/"+key+"/callback</code></p>"+
+  "<p>环境变量："+c.idEnv[0]+" / "+c.secretEnv[0]+"</p>"+
+  "<p><a style='color:#ffd76a' href='/oauth-setup'>看全部平台开通说明</a> · <a style='color:#ffd76a' href='/'>回星视用邮箱登录</a></p></body></html>";
+  return new Response(html, { status:503, headers:{ "content-type":"text/html; charset=utf-8" } });
+}
+function oauthSetupPage(request, env){
+  const origin = new URL(request.url).origin;
+  const rows = Object.keys(OAUTH_PROVIDERS).map(k=>{ const c=OAUTH_PROVIDERS[k], on=!!oauthCreds(env,k);
+    return "<tr><td>"+c.icon+" "+c.label+"</td><td>"+(on?"✅ 已开通":"⏳ 待开通")+"</td><td><a href='"+c.apply+"'>申请</a></td><td><code>"+origin+"/api/auth/oauth/"+k+"/callback</code></td><td>"+c.idEnv[0]+"<br>"+c.secretEnv[0]+"</td><td>"+c.note+"</td></tr>"; }).join("");
+  const html = "<!doctype html><html lang=zh><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>各大平台登录开通说明 · 星视</title>"+
+  "<style>body{font-family:sans-serif;background:#0b1530;color:#fff;padding:20px;line-height:1.7}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #355;padding:8px;vertical-align:top}a{color:#ffd76a}code{color:#9fe8ff;word-break:break-all}</style></head><body>"+
+  "<h2>星视 · 各大平台账号登录开通说明</h2><p>每个平台：点「申请」在该平台开发者后台建网站应用，回调地址填下表对应地址，拿到 Client ID/Secret 后配到 Cloudflare Worker xingshi-server 的环境变量（Secret），配好自动开通真登录，授权后自动建号并与星聊同账号。密钥不要发聊天里。</p>"+
+  "<table><tr><th>平台</th><th>状态</th><th>申请地址</th><th>回调地址</th><th>环境变量</th><th>说明</th></tr>"+rows+"</table>"+
+  "<p><a href='/'>回星视</a></p></body></html>";
+  return new Response(html, { headers:{ "content-type":"text/html; charset=utf-8" } });
+}
+async function fetchJson(url, opts){ const r = await fetch(url, opts||{}); const t = await r.text();
+  try{ return JSON.parse(t); }catch(e){ return { _text:t }; } }
+async function oauthProfile(request, env, key, code, verifier){
+  const creds = oauthCreds(env, key), ru = oauthRedirectUri(request, key);
+  const form = o => ({ method:"POST", headers:{ "content-type":"application/x-www-form-urlencoded", accept:"application/json" }, body:new URLSearchParams(o).toString() });
+  if(key === "google"){
+    const t = await fetchJson("https://oauth2.googleapis.com/token", form({ code, client_id:creds.id, client_secret:creds.secret, redirect_uri:ru, grant_type:"authorization_code" }));
+    if(!t.access_token) throw new Error("Google 换令牌失败");
+    const u = await fetchJson("https://openidconnect.googleapis.com/v1/userinfo", { headers:{ authorization:"Bearer "+t.access_token } });
+    return { id:String(u.sub), name:u.name||"Google用户", email:u.email||"" };
+  }
+  if(key === "github"){
+    const t = await fetchJson("https://github.com/login/oauth/access_token", form({ code, client_id:creds.id, client_secret:creds.secret, redirect_uri:ru }));
+    if(!t.access_token) throw new Error("GitHub 换令牌失败");
+    const h = { authorization:"Bearer "+t.access_token, "user-agent":"xingshi", accept:"application/vnd.github+json" };
+    const u = await fetchJson("https://api.github.com/user", { headers:h });
+    let email = u.email || "";
+    if(!email){ const es = await fetchJson("https://api.github.com/user/emails", { headers:h });
+      if(Array.isArray(es)){ const p = es.find(e=>e.primary&&e.verified) || es[0]; if(p) email = p.email; } }
+    return { id:String(u.id), name:u.name||u.login||"GitHub用户", email };
+  }
+  if(key === "x"){
+    const basic = btoa(creds.id+":"+creds.secret);
+    const t = await fetchJson("https://api.twitter.com/2/oauth2/token", { method:"POST",
+      headers:{ "content-type":"application/x-www-form-urlencoded", authorization:"Basic "+basic },
+      body:new URLSearchParams({ code, grant_type:"authorization_code", redirect_uri:ru, code_verifier:verifier }).toString() });
+    if(!t.access_token) throw new Error("X 换令牌失败");
+    const u = await fetchJson("https://api.twitter.com/2/users/me", { headers:{ authorization:"Bearer "+t.access_token } });
+    if(!u.data) throw new Error("X 取资料失败");
+    return { id:String(u.data.id), name:u.data.name||u.data.username||"X用户", email:"" };
+  }
+  if(key === "facebook"){
+    const t = await fetchJson("https://graph.facebook.com/v19.0/oauth/access_token?client_id="+creds.id+"&client_secret="+creds.secret+"&redirect_uri="+encodeURIComponent(ru)+"&code="+encodeURIComponent(code));
+    if(!t.access_token) throw new Error("Facebook 换令牌失败");
+    const u = await fetchJson("https://graph.facebook.com/me?fields=id,name,email&access_token="+t.access_token);
+    return { id:String(u.id), name:u.name||"Facebook用户", email:u.email||"" };
+  }
+  if(key === "wechat"){
+    const t = await fetchJson("https://api.weixin.qq.com/sns/oauth2/access_token?appid="+creds.id+"&secret="+creds.secret+"&code="+encodeURIComponent(code)+"&grant_type=authorization_code");
+    if(!t.access_token) throw new Error("微信换令牌失败");
+    const u = await fetchJson("https://api.weixin.qq.com/sns/userinfo?access_token="+t.access_token+"&openid="+t.openid);
+    return { id:String(u.unionid||u.openid||t.openid), name:u.nickname||"微信用户", email:"" };
+  }
+  if(key === "douyin"){
+    const t = await fetchJson("https://open.douyin.com/oauth/access_token/", { method:"POST", headers:{ "content-type":"application/json" },
+      body:JSON.stringify({ client_key:creds.id, client_secret:creds.secret, code, grant_type:"authorization_code" }) });
+    const d = t.data || t;
+    if(!d.access_token) throw new Error("抖音换令牌失败");
+    const u = await fetchJson("https://open.douyin.com/oauth/userinfo/", { method:"POST", headers:{ "content-type":"application/json" },
+      body:JSON.stringify({ access_token:d.access_token, open_id:d.open_id }) });
+    const ud = (u.data||u);
+    return { id:String(ud.open_id||d.open_id), name:ud.nickname||"抖音用户", email:"" };
+  }
+  if(key === "qq"){
+    const t = await fetchJson("https://graph.qq.com/oauth2.0/token?grant_type=authorization_code&client_id="+creds.id+"&client_secret="+creds.secret+"&code="+encodeURIComponent(code)+"&redirect_uri="+encodeURIComponent(ru)+"&fmt=json");
+    if(!t.access_token) throw new Error("QQ 换令牌失败");
+    const o = await fetchJson("https://graph.qq.com/oauth2.0/me?access_token="+t.access_token+"&fmt=json");
+    const u = await fetchJson("https://graph.qq.com/user/get_user_info?access_token="+t.access_token+"&oauth_consumer_key="+creds.id+"&openid="+o.openid);
+    return { id:String(o.openid), name:u.nickname||"QQ用户", email:"" };
+  }
+  if(key === "weibo"){
+    const t = await fetchJson("https://api.weibo.com/oauth2/access_token", form({ client_id:creds.id, client_secret:creds.secret, grant_type:"authorization_code", code, redirect_uri:ru }));
+    if(!t.access_token) throw new Error("微博换令牌失败");
+    const u = await fetchJson("https://api.weibo.com/2/users/show.json?access_token="+t.access_token+"&uid="+t.uid);
+    return { id:String(t.uid), name:u.screen_name||"微博用户", email:"" };
+  }
+  throw new Error("不支持这个平台");
+}
+async function oauthCallback(request, env, key){
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code")||"", state = url.searchParams.get("state")||"";
+  if(url.searchParams.get("error")) return Response.redirect(url.origin+"/#oauth_error="+encodeURIComponent("已取消授权"), 302);
+  if(!oauthCreds(env, key)) return oauthPendingPage(key);
+  const st = await env.DB.prepare("SELECT * FROM oauth_states WHERE state=? AND provider=? AND expires_at>?").bind(state, key, now()).first();
+  if(!code || !st) return Response.redirect(url.origin+"/#oauth_error="+encodeURIComponent("授权已过期，请重新登录"), 302);
+  await env.DB.prepare("DELETE FROM oauth_states WHERE state=?").bind(state).run();
+  try{
+    const prof = await oauthProfile(request, env, key, code, st.verifier||"");
+    let user = null;
+    const link = await env.DB.prepare("SELECT user_id FROM oauth_accounts WHERE provider=? AND provider_id=?").bind(key, prof.id).first();
+    if(link) user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(link.user_id).first();
+    if(!user && prof.email) user = await env.DB.prepare("SELECT * FROM users WHERE email=?").bind(prof.email.toLowerCase()).first();
+    if(!user){
+      const email = (prof.email||"").toLowerCase() || (key+"_"+prof.id.replace(/[^A-Za-z0-9_.-]/g,"")+"@oauth.xingshi.local");
+      const salt = randHex(16), hash = await hashPassword(randHex(24), salt);
+      let xingyuNo = "", tries = 0;
+      while(tries++ < 10){ xingyuNo = "XY" + Math.floor(100000 + Math.random()*900000);
+        const dup = await env.DB.prepare("SELECT id FROM users WHERE xingyu_no=?").bind(xingyuNo).first(); if(!dup) break; }
+      const res = await env.DB.prepare("INSERT INTO users (email,pass_hash,salt,name,xingyu_no,created_at) VALUES (?,?,?,?,?,?)")
+        .bind(email, hash, salt, String(prof.name||"星视用户").slice(0,40), xingyuNo, now()).run();
+      user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(res.meta.last_row_id).first();
+    }
+    await env.DB.prepare("INSERT OR IGNORE INTO oauth_accounts (provider,provider_id,user_id,created_at) VALUES (?,?,?,?)")
+      .bind(key, prof.id, user.id, now()).run();
+    const token = await newSession(env, user.id);
+    return Response.redirect(url.origin+"/#oauth_token="+token, 302);
+  }catch(e){
+    return Response.redirect(url.origin+"/#oauth_error="+encodeURIComponent(e.message||"平台登录失败"), 302);
+  }
 }
 
 // ---- 分片上传（与星聊 media_files/media_chunks 同表） ----
@@ -410,8 +580,13 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"2.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"2.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
+      if(path === "/oauth-setup") return oauthSetupPage(request, env);
+      if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
+      { const om = /^\/api\/auth\/oauth\/([a-z]+)(\/callback)?$/.exec(path);
+        if(om && om[2]) return oauthCallback(request, env, om[1]);
+        if(om) return oauthStart(request, env, om[1]); }
       if(path === "/api/register" && request.method === "POST") return handleRegister(request, env);
       if(path === "/api/login" && request.method === "POST") return handleLogin(request, env);
       const user = await authUser(request, env);
@@ -622,6 +797,9 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
   <label>密码</label><input type="password" id="authPass" placeholder="至少 6 位">
   <button class="bigbtn" id="authGo" style="width:100%">登录</button>
   <p style="text-align:center;margin-top:14px"><button class="ghostbtn" id="authSwitch">没有账号？去注册</button></p>
+  <p class="hint" style="text-align:center;margin-top:16px">— 各大平台账号登录 —</p>
+  <div id="oauthBtns" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
+  <p class="hint" style="text-align:center"><a href="/oauth-setup" style="color:#ffd76a">平台开通说明</a>（待开通的点开看申请方法，不假登录）</p>
 </div></div>
 
 <div class="sheet" id="publishSheet"><div class="panel">
@@ -795,6 +973,18 @@ $("authSwitch").onclick = function(){
   $("authGo").textContent = authMode==="login" ? "登录" : "注册";
   $("authSwitch").textContent = authMode==="login" ? "没有账号？去注册" : "已有账号？去登录";
 };
+fetch("/api/auth/oauth/providers").then(function(r){return r.json();}).then(function(d){
+  $("oauthBtns").innerHTML = (d.providers||[]).map(function(p){
+    return '<a href="/api/auth/oauth/'+p.key+'" style="text-decoration:none;text-align:center;padding:11px 6px;border-radius:12px;background:rgba(255,215,106,.12);border:1px solid rgba(255,215,106,.45);color:#fff;font-size:14px">'+p.icon+' '+p.label+(p.enabled?' 登录':' · 待开通')+'</a>';
+  }).join("");
+}).catch(function(){});
+if(location.hash.indexOf("#oauth_token=")===0){
+  state.token = location.hash.slice(13); store.set("xingshi_token", state.token);
+  history.replaceState(null,"",location.pathname);
+} else if(location.hash.indexOf("#oauth_error=")===0){
+  setTimeout(function(){ toast(decodeURIComponent(location.hash.slice(13))); }, 600);
+  history.replaceState(null,"",location.pathname);
+}
 $("authGo").onclick = function(){
   var body = { email: $("authEmail").value.trim(), password: $("authPass").value };
   if(authMode==="register") body.name = $("authName").value.trim();
