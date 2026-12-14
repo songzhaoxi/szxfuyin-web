@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>福音 · 福音传递爱</title>
+<meta name="description" content="福音短视频公开版：福音传递爱。直播、推荐、精选、100款礼物、圣经66卷、AI大模型，打开链接直接使用。">
+<meta property="og:title" content="福音 · 福音传递爱">
+<meta property="og:description" content="福音短视频公开版，打开链接直接使用。">
+<meta property="og:type" content="website">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0a0908;color:#fff;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+#load{height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;background:radial-gradient(ellipse at 50% 30%,#3a2a08,#0a0908 72%)}
+.dove{font-size:64px;filter:drop-shadow(0 0 22px #f0b64a);animation:float 2.2s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
+h1{margin:14px 0 6px;font-size:34px;letter-spacing:8px;color:#f0b64a}
+p{margin:4px 0;color:#d8c9a3;font-size:14px;line-height:1.7}
+.bar{width:min(280px,78vw);height:6px;border-radius:99px;background:#2a2113;margin:22px 0 10px;overflow:hidden}
+.bar i{display:block;height:100%;width:38%;border-radius:99px;background:linear-gradient(90deg,#f0b64a,#ffe9a8);animation:slide 1.1s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+#msg{font-size:13px;color:#a8925f;min-height:20px}
+#retry{display:none;margin-top:18px;padding:12px 30px;border:0;border-radius:99px;background:#f0b64a;color:#201503;font-size:16px;font-weight:700;cursor:pointer}
+small{margin-top:26px;color:#6f6046;font-size:12px;line-height:1.8}
+small a{color:#a8925f}
+</style>
+</head>
+<body>
+<div id="load">
+  <div class="dove">🕊️</div>
+  <h1>福音</h1>
+  <p>福 音 传 递 爱</p>
+  <div class="bar"><i></i></div>
+  <div id="msg">正在打开最新版福音…</div>
+  <button id="retry" onclick="location.reload()">重新打开</button>
+  <small>官网 szxfuyin.com<br>客服 iloveyoudxj1314@muse.ai</small>
+</div>
+<script>
+(function(){
+  var SOURCES=[
+    "https://ghfast.top/https://raw.githubusercontent.com/songzhaoxi/szxfuyin.com/main/fuyin-app/index.html",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/songzhaoxi/szxfuyin.com/main/fuyin-app/index.html",
+    "https://raw.githubusercontent.com/songzhaoxi/szxfuyin.com/main/fuyin-app/index.html",
+    "https://cdn.jsdelivr.net/gh/songzhaoxi/szxfuyin.com@main/fuyin-app/index.html"
+  ];
+  function buildOf(html){
+    var m=html.match(/FY_BUILD='([^']+)'/g);
+    if(!m||!m.length)return "";
+    var last=m[m.length-1];
+    return last.slice(10,-1);
+  }
+  function fetchOne(url){
+    return new Promise(function(resolve,reject){
+      var ctrl=("AbortController" in window)?new AbortController():null;
+      var timer=setTimeout(function(){if(ctrl)ctrl.abort();reject(new Error("timeout"));},12000);
+      fetch(url+(url.indexOf("?")<0?"?":"&")+"t="+Date.now(),{cache:"no-store",signal:ctrl?ctrl.signal:undefined})
+        .then(function(r){if(!r.ok)throw new Error("http "+r.status);return r.text();})
+        .then(function(html){
+          clearTimeout(timer);
+          if(html.length<50000||html.indexOf("福音")<0||!buildOf(html))throw new Error("invalid");
+          resolve({html:html,build:buildOf(html)});
+        })
+        .catch(function(e){clearTimeout(timer);reject(e);});
+    });
+  }
+  var settled=0,best=null,done=false;
+  function finish(){
+    if(done)return;done=true;
+    if(best){
+      document.open();document.write(best.html);document.close();
+    }else{
+      document.getElementById("msg").textContent="网络暂时打不开，请检查网络后重试。";
+      document.getElementById("retry").style.display="inline-block";
+    }
+  }
+  // Race all mirrors, take the newest build; don't wait for stragglers
+  // once a current build has arrived and at least half the sources settled.
+  SOURCES.forEach(function(url){
+    fetchOne(url).then(function(res){
+      if(!best||res.build>best.build)best=res;
+    }).catch(function(){}).then(function(){
+      settled++;
+      if(settled>=SOURCES.length)finish();
+      else if(best&&settled>=2)setTimeout(finish,600);
+    });
+  });
+  setTimeout(finish,14000);
+})();
+</script>
+</body>
+</html>
