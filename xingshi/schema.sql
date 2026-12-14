@@ -14,6 +14,21 @@ CREATE TABLE IF NOT EXISTS users (
   bubble TEXT DEFAULT 'star',
   name_style TEXT DEFAULT 'rainbow',
   xp INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  phone TEXT,
+  recovery_hash TEXT,
+  recovery_salt TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL AND phone<>'';
+CREATE TABLE IF NOT EXISTS auth_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  target TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  used INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (

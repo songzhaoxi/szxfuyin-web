@@ -22,6 +22,63 @@ async function hashPassword(password, saltHex){
   const bits = await crypto.subtle.deriveBits({ name:"PBKDF2", salt:unhex(saltHex), iterations:100000, hash:"SHA-256" }, key, 256);
   return hex(bits);
 }
+// ---- 手机号 / 找回密码 ----
+function normalizePhone(v){
+  let x = String(v||"").trim().replace(/[\s\-()]/g,"");
+  if(x.startsWith("+86")) x = x.slice(3);
+  else if(x.startsWith("0086")) x = x.slice(4);
+  else if(x.startsWith("86") && x.length===13) x = x.slice(2);
+  return x;
+}
+function validPhone(v){
+  const x = normalizePhone(v);
+  if(/^1[3-9]\d{9}$/.test(x)) return x;                 // 中国大陆手机号
+  if(/^\+\d{7,15}$/.test(String(v||"").trim().replace(/[\s\-()]/g,""))) return String(v).trim().replace(/[\s\-()]/g,""); // 国际号码带 +
+  return "";
+}
+async function sha256Hex(text){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return hex(buf);
+}
+function makeRecoveryCode(){
+  const h = randHex(6).toUpperCase();
+  return "XY-" + h.slice(0,4) + "-" + h.slice(4,8) + "-" + h.slice(8,12);
+}
+function normRecovery(c){ return String(c||"").trim().toUpperCase().replace(/\s/g,""); }
+async function setRecovery(env, userId){
+  const code = makeRecoveryCode(), salt = randHex(16);
+  const hash = await sha256Hex(salt + ":" + normRecovery(code));
+  await env.DB.prepare("UPDATE users SET recovery_hash=?, recovery_salt=? WHERE id=?").bind(hash, salt, userId).run();
+  return code;
+}
+async function checkRecovery(user, code){
+  if(!user || !user.recovery_hash || !user.recovery_salt || !code) return false;
+  return (await sha256Hex(user.recovery_salt + ":" + normRecovery(code))) === user.recovery_hash;
+}
+function mailConfigured(env){ return !!(env.RESEND_API_KEY && env.MAIL_FROM); }
+function smsConfigured(env){ return !!((env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM) || env.SMS_WEBHOOK_URL); }
+async function sendEmailCode(env, email, code){
+  const r = await fetch("https://api.resend.com/emails", { method:"POST",
+    headers:{ authorization:"Bearer "+env.RESEND_API_KEY, "content-type":"application/json" },
+    body: JSON.stringify({ from: env.MAIL_FROM, to:[email], subject:"星视找回密码验证码",
+      text:"你的星视验证码是 "+code+"，10 分钟内有效。不是本人操作请忽略。" }) });
+  if(!r.ok) throw new Error("邮件发送失败");
+}
+async function sendSmsCode(env, phone, code){
+  const text = "【星视】验证码 "+code+"，10分钟内有效。不是本人操作请忽略。";
+  if(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM){
+    const to = phone.startsWith("+") ? phone : "+86"+phone;
+    const r = await fetch("https://api.twilio.com/2010-04-01/Accounts/"+env.TWILIO_ACCOUNT_SID+"/Messages.json", { method:"POST",
+      headers:{ authorization:"Basic "+btoa(env.TWILIO_ACCOUNT_SID+":"+env.TWILIO_AUTH_TOKEN), "content-type":"application/x-www-form-urlencoded" },
+      body:new URLSearchParams({ To:to, From:env.TWILIO_FROM, Body:text }).toString() });
+    if(!r.ok) throw new Error("短信发送失败");
+    return;
+  }
+  const headers = { "content-type":"application/json" };
+  if(env.SMS_WEBHOOK_TOKEN) headers.authorization = "Bearer "+env.SMS_WEBHOOK_TOKEN;
+  const r = await fetch(env.SMS_WEBHOOK_URL, { method:"POST", headers, body: JSON.stringify({ phone, code, text }) });
+  if(!r.ok) throw new Error("短信发送失败");
+}
 function levelOf(xp){ return Math.floor(Math.sqrt((xp||0)/100)) + 1; }
 function medalsOf(xp){ const m=[]; if(xp>=100)m.push("初信之光"); if(xp>=500)m.push("传道新星"); if(xp>=2000)m.push("福音使者"); if(xp>=5000)m.push("星语守护"); return m; }
 function publicUser(u){
@@ -29,6 +86,13 @@ function publicUser(u){
   return { id:u.id, name:u.name, xingyu_no:u.xingyu_no, bio:u.bio||"", bubble:u.bubble||"star",
     name_style:u.name_style||"rainbow", xp:u.xp||0, level:levelOf(u.xp||0), medals:medalsOf(u.xp||0),
     avatar_url: u.avatar_key ? "/media/"+u.avatar_key : null };
+}
+function meUser(u){
+  const m = publicUser(u);
+  m.email = (u.email && !/@(oauth\.xingshi\.local|phone\.xingshi\.local)$/.test(u.email)) ? u.email : "";
+  m.phone = u.phone || "";
+  m.has_recovery = !!u.recovery_hash;
+  return m;
 }
 
 let schemaReady = false;
@@ -55,11 +119,17 @@ async function ensureSchema(env){
     "CREATE TABLE IF NOT EXISTS xingshi_live_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, user_id INTEGER NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_xs_live_msg ON xingshi_live_messages(room_id, id)",
     "CREATE TABLE IF NOT EXISTS oauth_accounts (provider TEXT NOT NULL, provider_id TEXT NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (provider, provider_id))",
-    "CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT DEFAULT '', expires_at INTEGER NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT DEFAULT '', expires_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS auth_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, channel TEXT NOT NULL, target TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)"
   ];
   if(env.DB.batch) await env.DB.batch(stmts.map(q=>env.DB.prepare(q)));
   else for(const q of stmts) await env.DB.prepare(q).run();
   try{ await env.DB.prepare("ALTER TABLE xingshi_videos ADD COLUMN cover_key TEXT").run(); }catch(e){}
+  // 手机号+恢复码：只给同库 users 加列，不改星聊原有列/数据，星聊邮箱登录不受影响
+  for(const col of ["phone TEXT","recovery_hash TEXT","recovery_salt TEXT"]){
+    try{ await env.DB.prepare("ALTER TABLE users ADD COLUMN "+col).run(); }catch(e){}
+  }
+  try{ await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL AND phone<>''").run(); }catch(e){}
   schemaReady = true;
 }
 async function notify(env, toId, fromId, type, videoId, text){
@@ -78,14 +148,37 @@ async function authUser(request, env){
 }
 async function bodyJson(request){ try{ return await request.json(); }catch(e){ return {}; } }
 
+async function findByAccount(env, account){
+  const a = String(account||"").trim();
+  if(!a) return null;
+  if(a.includes("@")) return env.DB.prepare("SELECT * FROM users WHERE email=?").bind(a.toLowerCase()).first();
+  const phone = validPhone(a);
+  if(phone) return env.DB.prepare("SELECT * FROM users WHERE phone=?").bind(phone).first();
+  return null;
+}
 async function handleRegister(request, env){
   const b = await bodyJson(request);
-  const email = String(b.email||"").trim().toLowerCase(), password = String(b.password||""), name = String(b.name||"").trim().slice(0,40);
-  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err("邮箱格式不对");
+  const password = String(b.password||""), name = String(b.name||"").trim().slice(0,40);
+  let email = String(b.email||"").trim().toLowerCase();
+  let phone = b.phone ? validPhone(b.phone) : "";
+  // 也接受 account 单字段（邮箱或手机号自动识别）
+  if(!email && !phone && b.account){
+    if(String(b.account).includes("@")) email = String(b.account).trim().toLowerCase();
+    else phone = validPhone(b.account);
+  }
+  if(b.phone && !phone) return err("手机号格式不对（大陆 11 位，或带 + 的国际号码）");
+  if(email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err("邮箱格式不对");
+  if(!email && !phone) return err("请填邮箱或手机号");
   if(password.length < 6) return err("密码至少 6 位");
   if(!name) return err("请填昵称");
-  const exist = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first();
-  if(exist) return err("这个邮箱已注册，请直接登录（与星聊同账号）");
+  if(email){
+    const exist = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first();
+    if(exist) return err("这个邮箱已注册，请直接登录（与星聊同账号）");
+  }
+  if(phone){
+    const exist = await env.DB.prepare("SELECT id FROM users WHERE phone=?").bind(phone).first();
+    if(exist) return err("这个手机号已注册，请直接用手机号登录");
+  }
   const salt = randHex(16), hash = await hashPassword(password, salt);
   let xingyuNo = "", tries = 0;
   while(tries++ < 10){
@@ -93,11 +186,16 @@ async function handleRegister(request, env){
     const dup = await env.DB.prepare("SELECT id FROM users WHERE xingyu_no=?").bind(xingyuNo).first();
     if(!dup) break;
   }
+  // users.email 在星聊同库为 NOT NULL UNIQUE：纯手机号注册用内部占位邮箱，不影响星聊登录
+  const storeEmail = email || ("phone_" + phone.replace(/[^0-9]/g,"") + "@phone.xingshi.local");
   const res = await env.DB.prepare(
-    "INSERT INTO users (email,pass_hash,salt,name,xingyu_no,created_at) VALUES (?,?,?,?,?,?)")
-    .bind(email, hash, salt, name, xingyuNo, now()).run();
+    "INSERT INTO users (email,phone,pass_hash,salt,name,xingyu_no,created_at) VALUES (?,?,?,?,?,?,?)")
+    .bind(storeEmail, phone || null, hash, salt, name, xingyuNo, now()).run();
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(res.meta.last_row_id).first();
-  return json({ ok:true, token: await newSession(env, user.id), user: publicUser(user) });
+  const recoveryCode = await setRecovery(env, user.id);
+  user.recovery_hash = "set";
+  return json({ ok:true, token: await newSession(env, user.id), user: meUser(user), recovery_code: recoveryCode,
+    recovery_hint:"请保存恢复码：忘记密码时用它重置，恢复码只显示这一次" });
 }
 async function newSession(env, userId){
   const token = randHex(32);
@@ -107,12 +205,68 @@ async function newSession(env, userId){
 }
 async function handleLogin(request, env){
   const b = await bodyJson(request);
-  const email = String(b.email||"").trim().toLowerCase(), password = String(b.password||"");
-  const user = await env.DB.prepare("SELECT * FROM users WHERE email=?").bind(email).first();
+  const account = b.account || b.email || b.phone || "";
+  const password = String(b.password||"");
+  if(account && !String(account).includes("@") && !validPhone(account)) return err("手机号格式不对（大陆 11 位，或带 + 的国际号码）");
+  const user = await findByAccount(env, account);
   if(!user) return err("账号不存在，请先注册", 401);
   const hash = await hashPassword(password, user.salt);
   if(hash !== user.pass_hash) return err("密码不对", 401);
-  return json({ ok:true, token: await newSession(env, user.id), user: publicUser(user) });
+  return json({ ok:true, token: await newSession(env, user.id), user: meUser(user) });
+}
+// 找回密码第一步：邮件/短信服务已配置则真发 6 位验证码；未配置诚实告知用注册恢复码重置
+async function handleForgot(request, env){
+  const b = await bodyJson(request);
+  const account = String(b.account || b.email || b.phone || "").trim();
+  const isEmail = account.includes("@");
+  if(!isEmail && !validPhone(account)) return err("请填正确的邮箱或手机号");
+  const user = await findByAccount(env, account);
+  const canSend = isEmail ? mailConfigured(env) : smsConfigured(env);
+  if(user && canSend){
+    const code = String(Math.floor(100000 + Math.random()*900000));
+    await env.DB.prepare("INSERT INTO auth_codes (user_id,channel,target,code_hash,expires_at,created_at) VALUES (?,?,?,?,?,?)")
+      .bind(user.id, isEmail?"email":"sms", isEmail?account.toLowerCase():validPhone(account),
+        await sha256Hex(user.id+":"+code), now()+10*60*1000, now()).run();
+    try{
+      if(isEmail) await sendEmailCode(env, account.toLowerCase(), code);
+      else await sendSmsCode(env, validPhone(account), code);
+    }catch(e){ return err(e.message+"，也可以用注册恢复码重置", 502); }
+    return json({ ok:true, method:"code", message:"验证码已发送到你的"+(isEmail?"邮箱":"手机")+"，10 分钟内有效" });
+  }
+  return json({ ok:true, method:"recovery_code",
+    message:(isEmail?"邮箱":"短信")+"验证码服务还没开通：请用注册时保存的恢复码重置密码（恢复码在注册成功时显示过一次）" });
+}
+// 找回密码第二步：验证码或恢复码任一正确即可重置，重置后旧登录全部失效并换新恢复码
+async function handleReset(request, env){
+  const b = await bodyJson(request);
+  const account = b.account || b.email || b.phone || "";
+  const code = String(b.code || b.recovery_code || "").trim();
+  const password = String(b.new_password || b.password || "");
+  if(password.length < 6) return err("新密码至少 6 位");
+  if(!code) return err("请填验证码或恢复码");
+  const user = await findByAccount(env, account);
+  if(!user) return err("账号不存在", 404);
+  let okCode = await checkRecovery(user, code);
+  if(!okCode && /^\d{6}$/.test(code)){
+    const row = await env.DB.prepare(
+      "SELECT * FROM auth_codes WHERE user_id=? AND used=0 AND expires_at>? ORDER BY id DESC LIMIT 1")
+      .bind(user.id, now()).first();
+    if(row && row.attempts < 5){
+      if((await sha256Hex(user.id+":"+code)) === row.code_hash){
+        okCode = true;
+        await env.DB.prepare("UPDATE auth_codes SET used=1 WHERE id=?").bind(row.id).run();
+      }else{
+        await env.DB.prepare("UPDATE auth_codes SET attempts=attempts+1 WHERE id=?").bind(row.id).run();
+      }
+    }
+  }
+  if(!okCode) return err("验证码或恢复码不对（验证码 10 分钟内有效）", 401);
+  const salt = randHex(16), hash = await hashPassword(password, salt);
+  await env.DB.prepare("UPDATE users SET pass_hash=?, salt=? WHERE id=?").bind(hash, salt, user.id).run();
+  await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.id).run();
+  const recoveryCode = await setRecovery(env, user.id);
+  return json({ ok:true, message:"密码已重置，请用新密码登录", recovery_code: recoveryCode,
+    recovery_hint:"这是新的恢复码，请保存好，旧恢复码已作废" });
 }
 
 
@@ -583,7 +737,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"2.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"2.1.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/oauth-setup") return oauthSetupPage(request, env);
       if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
@@ -592,6 +746,13 @@ export default {
         if(om) return oauthStart(request, env, om[1]); }
       if(path === "/api/register" && request.method === "POST") return handleRegister(request, env);
       if(path === "/api/login" && request.method === "POST") return handleLogin(request, env);
+      if(path === "/api/auth/config" && request.method === "GET")
+        return json({ ok:true, email_login:true, phone_login:true,
+          email_code_enabled: mailConfigured(env), sms_code_enabled: smsConfigured(env),
+          recovery_code:true,
+          note:"邮件需配 RESEND_API_KEY+MAIL_FROM，短信需配 TWILIO_* 或 SMS_WEBHOOK_URL；未配置时用注册恢复码找回" });
+      if((path === "/api/auth/forgot" || path === "/api/forgot") && request.method === "POST") return handleForgot(request, env);
+      if((path === "/api/auth/reset" || path === "/api/reset") && request.method === "POST") return handleReset(request, env);
       const user = await authUser(request, env);
       if(path === "/api/feed" && request.method === "GET") return handleFeed(env, user, url.searchParams);
       if(path === "/api/users/search" && request.method === "GET") return handleSearchUsers(env, (url.searchParams.get("q")||"").trim());
@@ -603,12 +764,35 @@ export default {
       if(!user) return err("请先登录（与星聊同账号）", 401);
       if(path === "/api/me" && request.method === "GET"){
         const prof = await env.DB.prepare("SELECT city FROM xingshi_profiles WHERE user_id=?").bind(user.id).first();
-        const me = publicUser(user); me.city = prof ? (prof.city||"") : "";
+        const me = meUser(user); me.city = prof ? (prof.city||"") : "";
         const un = await env.DB.prepare("SELECT COUNT(*) AS n FROM xingshi_notifications WHERE user_id=? AND is_read=0").bind(user.id).first();
         me.unread = un ? un.n : 0;
         return json({ ok:true, user:me });
       }
       if(path === "/api/profile" && request.method === "POST") return handleSaveProfile(request, env, user);
+      if(path === "/api/auth/recovery-code" && request.method === "POST"){
+        const code = await setRecovery(env, user.id);
+        return json({ ok:true, recovery_code:code, recovery_hint:"请保存恢复码，只显示这一次，旧恢复码已作废" });
+      }
+      if(path === "/api/auth/bind" && request.method === "POST"){
+        const b = await bodyJson(request);
+        if(b.phone){
+          const phone = validPhone(b.phone);
+          if(!phone) return err("手机号格式不对");
+          const dup = await env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>?").bind(phone, user.id).first();
+          if(dup) return err("这个手机号已绑别的账号");
+          await env.DB.prepare("UPDATE users SET phone=? WHERE id=?").bind(phone, user.id).run();
+        }
+        if(b.email){
+          const email = String(b.email).trim().toLowerCase();
+          if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err("邮箱格式不对");
+          const dup = await env.DB.prepare("SELECT id FROM users WHERE email=? AND id<>?").bind(email, user.id).first();
+          if(dup) return err("这个邮箱已绑别的账号");
+          await env.DB.prepare("UPDATE users SET email=? WHERE id=?").bind(email, user.id).run();
+        }
+        const fresh = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first();
+        return json({ ok:true, user: meUser(fresh) });
+      }
       if(path === "/api/notifications" && request.method === "GET") return handleNotifications(env, user);
       if(path === "/api/notifications/read" && request.method === "POST"){
         await env.DB.prepare("UPDATE xingshi_notifications SET is_read=1 WHERE user_id=?").bind(user.id).run();
@@ -794,12 +978,37 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
 
 <div class="sheet" id="authSheet"><div class="panel">
   <h3 id="authTitle">登录星视</h3>
-  <p class="hint">与星聊同一个账号：星聊注册过的邮箱直接登录；没注册过先注册，星聊也能用。</p>
+  <p class="hint">与星聊同一个账号：邮箱或手机号都能注册登录；星聊注册过的邮箱直接登录。</p>
+  <div style="display:flex;gap:8px;margin-bottom:14px">
+    <button class="ghostbtn" id="authTypeEmail" style="flex:1">📧 邮箱登录</button>
+    <button class="ghostbtn" id="authTypePhone" style="flex:1">📱 手机号登录</button>
+  </div>
+  <div id="authMain">
   <div id="nameRow" style="display:none"><label>昵称</label><input type="text" id="authName" placeholder="你的昵称"></div>
-  <label>邮箱</label><input type="email" id="authEmail" placeholder="邮箱">
-  <label>密码</label><input type="password" id="authPass" placeholder="至少 6 位">
+  <label id="authAccountLabel">邮箱</label><input type="email" id="authEmail" placeholder="邮箱" autocomplete="username">
+  <div id="bindRow" style="display:none"><label id="bindLabel">绑定手机号（可选，绑了两种都能登录）</label><input type="tel" id="authBind" placeholder="可选"></div>
+  <label>密码</label><input type="password" id="authPass" placeholder="至少 6 位" autocomplete="current-password">
   <button class="bigbtn" id="authGo" style="width:100%">登录</button>
-  <p style="text-align:center;margin-top:14px"><button class="ghostbtn" id="authSwitch">没有账号？去注册</button></p>
+  <p style="display:flex;justify-content:space-between;margin-top:14px">
+    <button class="ghostbtn" id="authSwitch">没有账号？去注册</button>
+    <button class="ghostbtn" id="authForgot">忘记密码？</button>
+  </p>
+  </div>
+  <div id="forgotBox" style="display:none">
+    <p class="hint" id="forgotHint">填注册邮箱或手机号找回密码。</p>
+    <label>邮箱或手机号</label><input type="text" id="forgotAccount" placeholder="邮箱或手机号">
+    <button class="ghostbtn" id="forgotSend" style="width:100%;margin-bottom:12px">发送验证码 / 找回</button>
+    <label>验证码或注册恢复码</label><input type="text" id="forgotCode" placeholder="6 位验证码，或 XY-XXXX-XXXX-XXXX 恢复码">
+    <label>新密码</label><input type="password" id="forgotPass" placeholder="至少 6 位">
+    <button class="bigbtn" id="forgotReset" style="width:100%">重置密码</button>
+    <p style="text-align:center;margin-top:14px"><button class="ghostbtn" id="forgotBack">返回登录</button></p>
+  </div>
+  <div id="recoveryBox" style="display:none;background:rgba(255,215,106,.12);border:1px solid rgba(255,215,106,.6);border-radius:14px;padding:14px;margin-top:14px">
+    <p style="font-weight:700;color:#ffd76a">🔑 你的恢复码（只显示这一次，请保存好）</p>
+    <p id="recoveryCode" style="font-size:20px;letter-spacing:1px;text-align:center;margin:10px 0;word-break:break-all"></p>
+    <p class="hint">忘记密码时用恢复码重置。邮件/短信验证码开通后也能用验证码找回。</p>
+    <button class="bigbtn" id="recoveryDone" style="width:100%">我已保存，继续</button>
+  </div>
   <p class="hint" style="text-align:center;margin-top:16px">— 各大平台账号登录 —</p>
   <div id="oauthBtns" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
   <p class="hint" style="text-align:center"><a href="/oauth-setup" style="color:#ffd76a">平台开通说明</a>（待开通的点开看申请方法，不假登录）</p>
@@ -967,16 +1176,68 @@ function updateBadge(n){
 }
 function requireLogin(){ if(state.token) return true; openAuth(); return false; }
 
-// 登录 / 注册
-var authMode = "login";
+// 登录 / 注册（邮箱 / 手机号切换）/ 找回密码
+var authMode = "login", authType = "email";
 function openAuth(){ $("authSheet").className = "sheet open"; }
 function closeSheet(id){ $(id).className = "sheet"; }
-$("authSwitch").onclick = function(){
-  authMode = authMode==="login" ? "register" : "login";
+function paintAuth(){
   $("authTitle").textContent = authMode==="login" ? "登录星视" : "注册星视（星聊同账号）";
   $("nameRow").style.display = authMode==="register" ? "block" : "none";
+  $("bindRow").style.display = authMode==="register" ? "block" : "none";
+  $("bindLabel").textContent = authType==="email" ? "绑定手机号（可选，绑了两种都能登录）" : "绑定邮箱（可选，绑了两种都能登录）";
+  $("authBind").type = authType==="email" ? "tel" : "email";
+  $("authBind").placeholder = authType==="email" ? "手机号（可选）" : "邮箱（可选）";
   $("authGo").textContent = authMode==="login" ? "登录" : "注册";
   $("authSwitch").textContent = authMode==="login" ? "没有账号？去注册" : "已有账号？去登录";
+  $("authAccountLabel").textContent = authType==="email" ? "邮箱" : "手机号";
+  $("authEmail").type = authType==="email" ? "email" : "tel";
+  $("authEmail").placeholder = authType==="email" ? "邮箱" : "手机号（11 位）";
+  $("authTypeEmail").style.background = authType==="email" ? "rgba(255,215,106,.35)" : "";
+  $("authTypePhone").style.background = authType==="phone" ? "rgba(255,215,106,.35)" : "";
+  $("authTypeEmail").textContent = authMode==="register" ? "📧 邮箱注册" : "📧 邮箱登录";
+  $("authTypePhone").textContent = authMode==="register" ? "📱 手机号注册" : "📱 手机号登录";
+}
+$("authSwitch").onclick = function(){ authMode = authMode==="login" ? "register" : "login"; paintAuth(); };
+$("authTypeEmail").onclick = function(){ authType = "email"; paintAuth(); };
+$("authTypePhone").onclick = function(){ authType = "phone"; paintAuth(); };
+paintAuth();
+fetch("/api/auth/config").then(function(r){ return r.json(); }).then(function(d){
+  var parts = [];
+  parts.push(d.email_code_enabled ? "邮箱验证码已开通" : "邮箱验证码未开通");
+  parts.push(d.sms_code_enabled ? "短信验证码已开通" : "短信验证码未开通");
+  $("forgotHint").textContent = "填注册邮箱或手机号找回密码。" + parts.join("，") + "；未开通的用注册时保存的恢复码重置。";
+}).catch(function(){});
+$("authForgot").onclick = function(){
+  $("authMain").style.display = "none"; $("forgotBox").style.display = "block";
+  $("authTitle").textContent = "找回密码";
+  $("forgotAccount").value = $("authEmail").value.trim();
+};
+$("forgotBack").onclick = function(){
+  $("forgotBox").style.display = "none"; $("authMain").style.display = "block"; paintAuth();
+};
+$("forgotSend").onclick = function(){
+  api("/api/auth/forgot", { method:"POST", body:{ account: $("forgotAccount").value.trim() } })
+    .then(function(d){ toast(d.message); }).catch(function(e){ toast(e.message); });
+};
+function showRecovery(code){
+  if(!code) return false;
+  $("recoveryCode").textContent = code;
+  $("recoveryBox").style.display = "block";
+  try{ if(navigator.clipboard) navigator.clipboard.writeText(code); }catch(e){}
+  return true;
+}
+$("recoveryDone").onclick = function(){
+  $("recoveryBox").style.display = "none"; closeSheet("authSheet"); loadFeed();
+};
+$("forgotReset").onclick = function(){
+  api("/api/auth/reset", { method:"POST", body:{
+    account: $("forgotAccount").value.trim(), code: $("forgotCode").value.trim(),
+    new_password: $("forgotPass").value } }).then(function(d){
+    toast(d.message || "密码已重置");
+    $("forgotBox").style.display = "none"; $("authMain").style.display = "block";
+    authMode = "login"; paintAuth();
+    if(!showRecovery(d.recovery_code)) closeSheet("authSheet");
+  }).catch(function(e){ toast(e.message); });
 };
 fetch("/api/auth/oauth/providers").then(function(r){return r.json();}).then(function(d){
   $("oauthBtns").innerHTML = (d.providers||[]).map(function(p){
@@ -991,11 +1252,19 @@ if(location.hash.indexOf("#oauth_token=")===0){
   history.replaceState(null,"",location.pathname);
 }
 $("authGo").onclick = function(){
-  var body = { email: $("authEmail").value.trim(), password: $("authPass").value };
-  if(authMode==="register") body.name = $("authName").value.trim();
+  var account = $("authEmail").value.trim();
+  var body = { account: account, password: $("authPass").value };
+  if(authType==="email") body.email = account; else body.phone = account;
+  if(authMode==="register"){
+    body.name = $("authName").value.trim();
+    var bind = $("authBind").value.trim();
+    if(bind){ if(authType==="email") body.phone = bind; else body.email = bind; }
+  }
   api(authMode==="login" ? "/api/login" : "/api/register", { method:"POST", body:body }).then(function(d){
     state.token = d.token; state.me = d.user; store.set("xingshi_token", d.token); updateBadge(d.user.unread||0);
-    closeSheet("authSheet"); toast("欢迎，" + d.user.name); loadFeed();
+    toast("欢迎，" + d.user.name);
+    if(authMode==="register" && showRecovery(d.recovery_code)){ loadFeed(); return; }
+    closeSheet("authSheet"); loadFeed();
   }).catch(function(e){ toast(e.message); });
 };
 
@@ -1025,7 +1294,7 @@ function showProgress(doneBytes, totalBytes, startedAt, label){
 function hideProgress(){ $("pubProgress").style.display = "none"; $("pubProgressText").style.display = "none"; }
 // 图片预压缩：大图缩到 1080 宽内转 JPEG，通常小 5-10 倍，上传快很多
 function compressImage(file){
-  if(!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 700*1024 || !window.createImageBitmap)
+  if(!/^image\\/(jpeg|png|webp)$/.test(file.type) || file.size < 700*1024 || !window.createImageBitmap)
     return Promise.resolve(file);
   return createImageBitmap(file).then(function(bmp){
     var scale = Math.min(1, 1080/bmp.width, 1920/bmp.height);
@@ -1327,14 +1596,14 @@ function stopLivePoll(){ if(liveTimer){ clearInterval(liveTimer); liveTimer = nu
 function openLive(){
   stopLivePoll(); liveRoomId = null;
   $("liveSheet").className = "sheet open";
-  $("livePanel").innerHTML = '<h3>📺 星视直播<button class="closeX" onclick="closeSheet(\'liveSheet\')">✕</button></h3><p class="hint">加载中…</p>';
+  $("livePanel").innerHTML = '<h3>📺 星视直播<button class="closeX" onclick="closeSheet(\\'liveSheet\\')">✕</button></h3><p class="hint">加载中…</p>';
   api("/api/live").then(function(d){
     var rooms = d.rooms.length ? d.rooms.map(function(r){
       return '<div class="liveroom" data-live-room="'+r.id+'">' + avatarHtml(r.host) +
         '<div style="flex:1"><span class="livetag">直播中</span> <b>'+esc(r.title)+'</b>' +
         '<div class="hint" style="margin:4px 0 0">'+esc(r.host.name)+' · '+r.views+' 人看过</div></div><span>›</span></div>';
     }).join("") : '<p class="hint">现在没人直播。开第一场福音直播，家人朋友进来聊天。</p>';
-    $("livePanel").innerHTML = '<h3>📺 星视直播<button class="closeX" onclick="closeSheet(\'liveSheet\')">✕</button></h3>' + rooms +
+    $("livePanel").innerHTML = '<h3>📺 星视直播<button class="closeX" onclick="closeSheet(\\'liveSheet\\')">✕</button></h3>' + rooms +
       '<label>开播标题</label><div class="row"><input type="text" id="liveTitle" placeholder="比如：晚祷分享 · 诗篇23篇">' +
       '<button class="sendbtn" id="liveStart">开播</button></div>' +
       '<p class="hint" style="margin-top:10px">直播间是文字互动房：观众进来发消息，主播回复。真人视频推流需要流媒体服务器，后续接入。</p>';

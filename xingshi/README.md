@@ -52,7 +52,7 @@ wrangler deploy   # 用 song 已登录的 Cloudflare；只新增 xingshi-server 
 - **D1 免费总量 5GB（不刷新）**：星聊+星视共用。短视频压缩到约 10–20MB 一条，大约能存 250–500 条；存满要删旧视频。扩容要开通 R2（绑付款方式），现在不开通、不绑卡、不花钱。
 - **没有服务器转码/HLS**：PeerTube 那套转码需要常开服务器跑 ffmpeg，Cloudflare 免费 Worker 做不了。星视 v1 直接播原文件（MP4/WebM），所以建议发 MP4；MOV 部分安卓机可能播不了。以后有自己服务器再加转码。
 - **Workers 免费每天 10 万次请求**：刷视频每条一次播放计数+媒体分片请求，家人朋友几十人用足够；人多了再优化。
-- 找回密码邮件未接（与星聊同一限制）；管理员可在 D1 控制台重置。
+- 找回密码：注册时发恢复码（只显示一次、哈希存库），忘记密码用恢复码重置；邮件/短信验证码接口已预留，配置后真发（见下）。
 - 内容审核 v1 靠人工：作者可删自己的视频；举报/审核后台是下一阶段。
 
 ## 下一阶段（等 song 试用后按纠正排）
@@ -71,3 +71,17 @@ QQ_APP_ID/QQ_APP_KEY、WEIBO_APP_KEY/WEIBO_APP_SECRET。
 未配置的平台显示「待开通」不假登录；开通说明页 https://xingshi.szxfuyin.com/oauth-setup 。
 配置后授权登录自动建号/绑号，与星聊同账号 D1。微信/抖音需企业资质审核，Google/GitHub 免费较快。
 小红书/西瓜视频：分享面板已加（复制链接去平台粘贴，无网页一键分享）；登录入口已加但诚实标注——小红书未公开网站 OAuth、西瓜无独立 OAuth（账号与抖音互通，开通抖音登录即可），不假登录。
+
+
+## 邮箱 / 手机号注册登录与找回密码（v2.1）
+
+- 登录/注册页可切换「邮箱 / 手机号」：手机号+密码注册登录（大陆 11 位校验，+86 自动识别，国际号码带 +），
+  注册时可同时绑定另一种（邮箱+手机号同一账号，两种都能登录）；已有账号可用 `POST /api/auth/bind` 补绑。
+- 与星聊同 D1 `users` 表：只新增 `phone/recovery_hash/recovery_salt` 列和 `auth_codes` 表，不改星聊原有列，
+  星聊邮箱登录不受影响。纯手机号账号的 `email` 存内部占位（`phone_…@phone.xingshi.local`，因星聊表 email 为 NOT NULL）。
+- 找回密码：`POST /api/auth/forgot` → `POST /api/auth/reset`。
+  - 邮件验证码：配 Worker 环境变量 `RESEND_API_KEY` + `MAIL_FROM`（发件域名需在 Resend 验证）后真发 6 位验证码。
+  - 短信验证码：配 `TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN/TWILIO_FROM`，或通用 `SMS_WEBHOOK_URL`（可选 `SMS_WEBHOOK_TOKEN`，
+    POST JSON `{phone,code,text}` 接国内短信服务商网关）后真发。
+  - 未配置时诚实提示用注册恢复码重置，不假装已发。验证码 10 分钟有效、错 5 次作废；
+    重置成功后旧会话全部失效并换新恢复码。`GET /api/auth/config` 可查开通状态。
