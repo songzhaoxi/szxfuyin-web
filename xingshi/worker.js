@@ -120,17 +120,29 @@ async function ensureSchema(env){
     "CREATE INDEX IF NOT EXISTS idx_xs_live_msg ON xingshi_live_messages(room_id, id)",
     "CREATE TABLE IF NOT EXISTS oauth_accounts (provider TEXT NOT NULL, provider_id TEXT NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (provider, provider_id))",
     "CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT DEFAULT '', expires_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS xingshi_settings (user_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id,key))",
+    "CREATE TABLE IF NOT EXISTS xingshi_dms (id INTEGER PRIMARY KEY AUTOINCREMENT, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, content TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_xs_dms ON xingshi_dms(to_id,from_id,id)",
+    "CREATE TABLE IF NOT EXISTS xingshi_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER NOT NULL, video_id INTEGER, target_user_id INTEGER, reason TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS xingshi_blocks (blocker_id INTEGER NOT NULL, blocked_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(blocker_id,blocked_id))",
     "CREATE TABLE IF NOT EXISTS auth_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, channel TEXT NOT NULL, target TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)"
   ];
   if(env.DB.batch) await env.DB.batch(stmts.map(q=>env.DB.prepare(q)));
   else for(const q of stmts) await env.DB.prepare(q).run();
   try{ await env.DB.prepare("ALTER TABLE xingshi_videos ADD COLUMN cover_key TEXT").run(); }catch(e){}
+  for(const col of ["visibility TEXT NOT NULL DEFAULT 'public'","location TEXT DEFAULT ''","allow_comment INTEGER NOT NULL DEFAULT 1","filter TEXT DEFAULT ''"]){
+    try{ await env.DB.prepare("ALTER TABLE xingshi_videos ADD COLUMN "+col).run(); }catch(e){}
+  }
   // 手机号+恢复码：只给同库 users 加列，不改星聊原有列/数据，星聊邮箱登录不受影响
   for(const col of ["phone TEXT","recovery_hash TEXT","recovery_salt TEXT"]){
     try{ await env.DB.prepare("ALTER TABLE users ADD COLUMN "+col).run(); }catch(e){}
   }
   try{ await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL AND phone<>''").run(); }catch(e){}
   schemaReady = true;
+}
+async function getSettings(env,userId){
+  const rows=await env.DB.prepare("SELECT key,value FROM xingshi_settings WHERE user_id=?").bind(userId).all();
+  const o={}; (rows.results||[]).forEach(r=>o[r.key]=r.value); return o;
 }
 async function notify(env, toId, fromId, type, videoId, text){
   if(!toId || toId === fromId) return;
@@ -531,7 +543,7 @@ function videoOut(v){
   return { id:v.id, title:v.title, caption:v.caption||"", tags:(v.tags||"").split(",").filter(Boolean),
     bible_ref:v.bible_ref||"", effect:v.effect||"", media_type:v.media_type,
     media_url: v.media_key ? "/media/"+v.media_key : (v.external_url||null), cover_url: v.cover_key ? "/media/"+v.cover_key : null,
-    external: !!v.external_url, views:v.views||0, shares:v.shares||0, created_at:v.created_at,
+    external: !!v.external_url, visibility:v.visibility||'public', location:v.location||'', allow_comment:v.allow_comment==null?true:!!v.allow_comment, filter:v.filter||'', views:v.views||0, shares:v.shares||0, created_at:v.created_at,
     like_count:v.like_count||0, comment_count:v.comment_count||0, favorite_count:v.favorite_count||0,
     liked:!!v.liked, favorited:!!v.favorited, following_author:!!v.following_author,
     author:{ id:v.author_id, name:v.author_name, xingyu_no:v.author_no, city:v.author_city||"", name_style:v.author_style||"rainbow",
@@ -552,7 +564,7 @@ async function handleFeed(env, user, params){
   const tab = params.get("tab")||"foryou", q = (params.get("q")||"").trim(), tag = (params.get("tag")||"").trim();
   const limit = Math.min(30, Math.max(1, parseInt(params.get("limit"),10)||10));
   const uid = user ? user.id : 0;
-  let where = " WHERE 1=1", binds = [uid, uid, uid];
+  let where = " WHERE (COALESCE(v.visibility,'public')='public' OR v.user_id=?)", binds = [uid, uid, uid, uid];
   if(tab === "following"){
     if(!user) return err("登录后才能看关注流", 401);
     where += " AND v.user_id IN (SELECT followee_id FROM xingshi_follows WHERE follower_id=?)"; binds.push(uid);
@@ -579,6 +591,10 @@ async function handlePublish(request, env, user){
   const title = String(b.title||"").trim().slice(0,120), caption = String(b.caption||"").trim().slice(0,1000);
   const bibleRef = String(b.bible_ref||"").trim().slice(0,80);
   const effect = EFFECTS.indexOf(b.effect) >= 0 ? b.effect : "";
+  const visibility = ["public","followers","private"].includes(b.visibility) ? b.visibility : "public";
+  const location = String(b.location||"").trim().slice(0,60);
+  const allowComment = b.allow_comment===false ? 0 : 1;
+  const filter = String(b.filter||"").trim().slice(0,30);
   let tags = Array.isArray(b.tags) ? b.tags : String(b.tags||"").split(/[,，#\s]+/);
   tags = [...new Set(tags.map(t=>String(t).trim().replace(/^#/,"").slice(0,24)).filter(Boolean))].slice(0,8);
   if(!title && !caption) return err("写个标题或文案吧");
@@ -615,8 +631,8 @@ async function handlePublish(request, env, user){
   if(needComplete) stmts.push(env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(mediaKey));
   if(coverKey) stmts.push(env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(coverKey));
   stmts.push(env.DB.prepare(
-    "INSERT INTO xingshi_videos (user_id,title,caption,tags,bible_ref,effect,media_key,cover_key,media_type,media_mime,external_url,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-    .bind(user.id, title, caption, tags.join(","), bibleRef, effect, mediaKey, coverKey, mediaType, mediaMime, externalUrl, createdAt));
+    "INSERT INTO xingshi_videos (user_id,title,caption,tags,bible_ref,effect,media_key,cover_key,media_type,media_mime,external_url,created_at,visibility,location,allow_comment,filter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(user.id, title, caption, tags.join(","), bibleRef, effect, mediaKey, coverKey, mediaType, mediaMime, externalUrl, createdAt, visibility, location, allowComment, filter));
   stmts.push(env.DB.prepare("UPDATE users SET xp=xp+20 WHERE id=?").bind(user.id));
   let results;
   if(env.DB.batch) results = await env.DB.batch(stmts);
@@ -625,7 +641,7 @@ async function handlePublish(request, env, user){
   // 直接组装返回，不再回查一遍（发布后立即返回）
   return json({ ok:true, video: videoOut({
     id: insertRes.meta.last_row_id, title, caption, tags: tags.join(","), bible_ref: bibleRef, effect,
-    media_key: mediaKey, cover_key: coverKey, media_type: mediaType, external_url: externalUrl, views:0, shares:0, created_at: createdAt,
+    media_key: mediaKey, cover_key: coverKey, media_type: mediaType, external_url: externalUrl, visibility, location, allow_comment:allowComment, filter, views:0, shares:0, created_at: createdAt,
     like_count:0, comment_count:0, favorite_count:0, liked:0, favorited:0, following_author:0,
     author_id: user.id, author_name: user.name, author_no: user.xingyu_no, author_style: user.name_style,
     author_xp: (user.xp||0)+20, author_avatar: user.avatar_key }) });
@@ -654,8 +670,9 @@ async function handleAddComment(request, env, user, videoId){
   const b = await bodyJson(request);
   const content = String(b.content||"").trim().slice(0,500);
   if(!content) return err("评论不能为空");
-  const v = await env.DB.prepare("SELECT id,user_id FROM xingshi_videos WHERE id=?").bind(videoId).first();
+  const v = await env.DB.prepare("SELECT id,user_id,allow_comment FROM xingshi_videos WHERE id=?").bind(videoId).first();
   if(!v) return err("视频不存在", 404);
+  if(v.allow_comment===0 && v.user_id!==user.id) return err("作者已关闭评论");
   const res = await env.DB.prepare("INSERT INTO xingshi_comments (video_id,user_id,content,created_at) VALUES (?,?,?,?)")
     .bind(videoId, user.id, content, now()).run();
   await env.DB.prepare("UPDATE users SET xp=xp+2 WHERE id=?").bind(user.id).run();
@@ -681,14 +698,20 @@ async function handleProfile(env, viewer, userId){
     "SELECT (SELECT COUNT(*) FROM xingshi_follows WHERE followee_id=?) AS followers," +
     " (SELECT COUNT(*) FROM xingshi_follows WHERE follower_id=?) AS following," +
     " (SELECT COUNT(*) FROM xingshi_likes l JOIN xingshi_videos v ON v.id=l.video_id WHERE v.user_id=?) AS likes_received").bind(userId, userId, userId).first();
-  const rows = await env.DB.prepare(VIDEO_SELECT + " WHERE v.user_id=? ORDER BY v.id DESC LIMIT 60").bind(uid, uid, uid, userId).all();
+  const isSelf = viewer && viewer.id===userId;
+  const rows = await env.DB.prepare(VIDEO_SELECT + " WHERE v.user_id=? AND (COALESCE(v.visibility,'public')='public' OR ?="+ "1) ORDER BY v.id DESC LIMIT 60").bind(uid, uid, uid, userId, isSelf?1:0).all();
+  const privateRows = isSelf ? await env.DB.prepare(VIDEO_SELECT + " WHERE v.user_id=? AND v.visibility='private' ORDER BY v.id DESC LIMIT 60").bind(uid,uid,uid,userId).all() : {results:[]};
   const following = viewer ? !!(await env.DB.prepare("SELECT 1 AS x FROM xingshi_follows WHERE follower_id=? AND followee_id=?").bind(viewer.id, userId).first()) : false;
-  const prof = await env.DB.prepare("SELECT city FROM xingshi_profiles WHERE user_id=?").bind(userId).first();
+  const prof = await env.DB.prepare("SELECT city,cover_key FROM xingshi_profiles WHERE user_id=?").bind(userId).first();
   const likedRows = await env.DB.prepare(VIDEO_SELECT + " WHERE v.id IN (SELECT video_id FROM xingshi_likes WHERE user_id=?) ORDER BY v.id DESC LIMIT 60").bind(uid, uid, uid, userId).all();
   const favRows = await env.DB.prepare(VIDEO_SELECT + " WHERE v.id IN (SELECT video_id FROM xingshi_favorites WHERE user_id=?) ORDER BY v.id DESC LIMIT 60").bind(uid, uid, uid, userId).all();
   const userOut = publicUser(u); userOut.city = prof ? (prof.city||"") : "";
+  userOut.cover_url = prof && prof.cover_key ? "/media/"+prof.cover_key : null;
+  const settings = await getSettings(env,userId);
+  const hideLikes = !isSelf && settings.likes_private==="1";
   return json({ ok:true, user:userOut, stats, following, videos:(rows.results||[]).map(videoOut),
-    liked_videos:(likedRows.results||[]).map(videoOut), favorite_videos:(favRows.results||[]).map(videoOut) });
+    private_videos:(privateRows.results||[]).map(videoOut),
+    liked_videos:hideLikes?[]:(likedRows.results||[]).map(videoOut), favorite_videos:hideLikes?[]:(favRows.results||[]).map(videoOut), likes_private:hideLikes });
 }
 async function handleSearchUsers(env, q){
   if(!q) return json({ ok:true, users:[] });
@@ -699,11 +722,27 @@ async function handleSearchUsers(env, q){
 
 async function handleSaveProfile(request, env, user){
   const b = await bodyJson(request);
-  const city = String(b.city||"").trim().slice(0,30), bio = String(b.bio==null ? (user.bio||"") : b.bio).trim().slice(0,200);
-  await env.DB.prepare("INSERT INTO xingshi_profiles (user_id,city,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET city=excluded.city, updated_at=excluded.updated_at")
-    .bind(user.id, city, now()).run();
-  await env.DB.prepare("UPDATE users SET bio=? WHERE id=?").bind(bio, user.id).run();
-  return json({ ok:true, city, bio });
+  const city = String(b.city==null?"":b.city).trim().slice(0,30), bio = String(b.bio==null ? (user.bio||"") : b.bio).trim().slice(0,200);
+  const name = String(b.name==null?(user.name||""):b.name).trim().slice(0,30);
+  if(!name) return err("昵称不能为空");
+  const cur = await env.DB.prepare("SELECT city,cover_key FROM xingshi_profiles WHERE user_id=?").bind(user.id).first();
+  const finalCity = b.city==null ? (cur?cur.city||"":"") : city;
+  let coverKey = cur ? cur.cover_key : null;
+  if(b.cover_key){
+    const cf = await env.DB.prepare("SELECT media_key,status,(SELECT COUNT(*) FROM media_chunks c WHERE c.media_key=media_files.media_key) AS got,parts FROM media_files WHERE media_key=? AND user_id=?").bind(String(b.cover_key),user.id).first();
+    if(cf && (cf.status==="done"||cf.got===cf.parts)){ coverKey=cf.media_key; await env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(coverKey).run(); }
+  }
+  await env.DB.prepare("INSERT INTO xingshi_profiles (user_id,city,cover_key,updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET city=excluded.city, cover_key=excluded.cover_key, updated_at=excluded.updated_at")
+    .bind(user.id, finalCity, coverKey, now()).run();
+  let avatarKey = user.avatar_key;
+  if(b.avatar_key){
+    const af = await env.DB.prepare("SELECT media_key,status,(SELECT COUNT(*) FROM media_chunks c WHERE c.media_key=media_files.media_key) AS got,parts FROM media_files WHERE media_key=? AND user_id=?").bind(String(b.avatar_key),user.id).first();
+    if(af && (af.status==="done"||af.got===af.parts)){ avatarKey=af.media_key; await env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(avatarKey).run(); }
+  }
+  await env.DB.prepare("UPDATE users SET bio=?,name=?,avatar_key=? WHERE id=?").bind(bio,name,avatarKey,user.id).run();
+  const fresh = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first();
+  const me=meUser(fresh); me.city=finalCity; me.cover_url=coverKey?"/media/"+coverKey:null;
+  return json({ ok:true, city:finalCity, bio, user:me });
 }
 async function handleNotifications(env, user){
   const rows = await env.DB.prepare(
@@ -756,7 +795,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"2.2.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"3.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password","settings","edit-profile","private-works","dm","search-topics","publish-trim","report-block"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/oauth-setup") return oauthSetupPage(request, env);
       if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
@@ -812,6 +851,66 @@ export default {
         }
         const fresh = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first();
         return json({ ok:true, user: meUser(fresh) });
+      }
+      if(path === "/api/settings" && request.method === "GET") return json({ok:true,settings:await getSettings(env,user.id)});
+      if(path === "/api/settings" && request.method === "POST"){
+        const b=await bodyJson(request); const allowed=["private_account","likes_private","show_online","allow_dm","allow_comment","notify_like","notify_comment","notify_follow","autoplay","data_saver","language","theme"];
+        for(const k of allowed){ if(b[k]!=null) await env.DB.prepare("INSERT INTO xingshi_settings(user_id,key,value) VALUES(?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value").bind(user.id,k,String(b[k]).slice(0,20)).run(); }
+        return json({ok:true,settings:await getSettings(env,user.id)});
+      }
+      if(path === "/api/search" && request.method === "GET"){
+        const q=(url.searchParams.get("q")||"").trim(); const like="%"+q+"%";
+        const users=q?await env.DB.prepare("SELECT * FROM users WHERE name LIKE ? OR xingyu_no LIKE ? LIMIT 30").bind(like,like).all():{results:[]};
+        const topics=q?await env.DB.prepare("SELECT tags FROM xingshi_videos WHERE tags LIKE ? AND COALESCE(visibility,'public')='public' LIMIT 100").bind(like).all():{results:[]};
+        const tmap={}; (topics.results||[]).forEach(r=>(r.tags||"").split(",").filter(Boolean).forEach(t=>{ if(t.includes(q)) tmap[t]=(tmap[t]||0)+1; }));
+        return json({ok:true,users:(users.results||[]).map(publicUser),topics:Object.keys(tmap).map(t=>({tag:t,count:tmap[t]}))});
+      }
+      if(path === "/api/dm" && request.method === "GET"){
+        const rows=await env.DB.prepare("SELECT d.*,u.name AS other_name,u.name_style AS other_style,u.avatar_key AS other_avatar,u.xingyu_no AS other_no FROM xingshi_dms d JOIN users u ON u.id=CASE WHEN d.from_id=? THEN d.to_id ELSE d.from_id END WHERE d.from_id=? OR d.to_id=? ORDER BY d.id DESC LIMIT 200").bind(user.id,user.id,user.id).all();
+        const seen={},threads=[];
+        for(const r of (rows.results||[])){ const oid=r.from_id===user.id?r.to_id:r.from_id; if(seen[oid]) continue; seen[oid]=1;
+          threads.push({user:{id:oid,name:r.other_name,name_style:r.other_style||"rainbow",xingyu_no:r.other_no,avatar_url:r.other_avatar?"/media/"+r.other_avatar:null},last:r.content,created_at:r.created_at,unread:(r.to_id===user.id&&!r.is_read)?1:0}); }
+        return json({ok:true,threads});
+      }
+      if((m=/^\/api\/dm\/(\d+)$/.exec(path)) && request.method==="GET"){
+        const oid=parseInt(m[1],10);
+        await env.DB.prepare("UPDATE xingshi_dms SET is_read=1 WHERE from_id=? AND to_id=?").bind(oid,user.id).run();
+        const rows=await env.DB.prepare("SELECT * FROM xingshi_dms WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY id ASC LIMIT 200").bind(user.id,oid,oid,user.id).all();
+        const other=await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(oid).first();
+        return json({ok:true,other:publicUser(other),messages:(rows.results||[]).map(r=>({id:r.id,from_id:r.from_id,content:r.content,created_at:r.created_at}))});
+      }
+      if((m=/^\/api\/dm\/(\d+)$/.exec(path)) && request.method==="POST"){
+        const oid=parseInt(m[1],10),b=await bodyJson(request),content=String(b.content||"").trim().slice(0,1000);
+        if(!content) return err("消息不能为空"); if(oid===user.id) return err("不能私信自己");
+        const other=await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(oid).first(); if(!other) return err("用户不存在",404);
+        const st=await getSettings(env,oid); if(st.allow_dm==="0") return err("对方已关闭私信");
+        const blocked=await env.DB.prepare("SELECT 1 AS x FROM xingshi_blocks WHERE blocker_id=? AND blocked_id=?").bind(oid,user.id).first(); if(blocked) return err("对方已拉黑你");
+        const res=await env.DB.prepare("INSERT INTO xingshi_dms(from_id,to_id,content,created_at) VALUES(?,?,?,?)").bind(user.id,oid,content,now()).run();
+        await notify(env,oid,user.id,"dm",null,content.slice(0,80));
+        return json({ok:true,id:res.meta.last_row_id});
+      }
+      if((m=/^\/api\/videos\/(\d+)\/visibility$/.exec(path)) && request.method==="POST"){
+        const b=await bodyJson(request),vis=["public","followers","private"].includes(b.visibility)?b.visibility:"public";
+        const r=await env.DB.prepare("UPDATE xingshi_videos SET visibility=? WHERE id=? AND user_id=?").bind(vis,parseInt(m[1],10),user.id).run();
+        if(!r.meta||!r.meta.changes) return err("只能改自己的作品",404); return json({ok:true,visibility:vis});
+      }
+      if((m=/^\/api\/videos\/(\d+)\/report$/.exec(path)) && request.method==="POST"){
+        const b=await bodyJson(request); await env.DB.prepare("INSERT INTO xingshi_reports(reporter_id,video_id,reason,created_at) VALUES(?,?,?,?)").bind(user.id,parseInt(m[1],10),String(b.reason||"举报").slice(0,200),now()).run(); return json({ok:true});
+      }
+      if((m=/^\/api\/users\/(\d+)\/block$/.exec(path)) && request.method==="POST"){
+        const oid=parseInt(m[1],10); const ex=await env.DB.prepare("SELECT 1 AS x FROM xingshi_blocks WHERE blocker_id=? AND blocked_id=?").bind(user.id,oid).first();
+        if(ex) await env.DB.prepare("DELETE FROM xingshi_blocks WHERE blocker_id=? AND blocked_id=?").bind(user.id,oid).run();
+        else await env.DB.prepare("INSERT INTO xingshi_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?)").bind(user.id,oid,now()).run();
+        return json({ok:true,blocked:!ex});
+      }
+      if((m=/^\/api\/comments\/(\d+)$/.exec(path)) && request.method==="DELETE"){
+        const r=await env.DB.prepare("DELETE FROM xingshi_comments WHERE id=? AND user_id=?").bind(parseInt(m[1],10),user.id).run();
+        if(!r.meta||!r.meta.changes) return err("只能删自己的评论",404); return json({ok:true});
+      }
+      if((m=/^\/api\/users\/(\d+)\/(followers|following)$/.exec(path)) && request.method==="GET"){
+        const oid=parseInt(m[1],10),kind=m[2];
+        const q=kind==="followers"?"SELECT u.* FROM xingshi_follows f JOIN users u ON u.id=f.follower_id WHERE f.followee_id=? LIMIT 100":"SELECT u.* FROM xingshi_follows f JOIN users u ON u.id=f.followee_id WHERE f.follower_id=? LIMIT 100";
+        const rows=await env.DB.prepare(q).bind(oid).all(); return json({ok:true,users:(rows.results||[]).map(publicUser)});
       }
       if(path === "/api/notifications" && request.method === "GET") return handleNotifications(env, user);
       if(path === "/api/notifications/read" && request.method === "POST"){
@@ -978,6 +1077,16 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
 .friendrow{display:flex;gap:11px;align-items:center;padding:11px 2px;border-bottom:1px solid rgba(255,255,255,.08)}
 .closeX{float:right;background:none;border:none;color:#fff;font-size:22px;cursor:pointer}
 .pubbtns{display:flex;gap:10px;margin-bottom:12px}
+.setrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#141b45;border:1px solid rgba(255,255,255,.1);color:#fff;border-radius:14px;padding:15px;margin-bottom:9px;font-size:16px;cursor:pointer}
+.setrow span{flex:1}.setrow small{display:block;opacity:.65;font-size:13px;margin-top:3px}
+.switch{width:50px;height:28px;border-radius:14px;background:#39406e;position:relative;flex:none}
+.switch i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s}
+.switch.on{background:#ffd76a}.switch.on i{left:25px;background:#3a2a00}
+.coverbg{height:130px;border-radius:18px;background:linear-gradient(135deg,#27337d,#8a4bd8,#ff4d6d);background-size:cover;background-position:center;margin:-6px -4px 0}
+.profilehead .avatar{margin-top:-42px;border:4px solid #111736}
+input[type=range]{width:100%;accent-color:#ffd76a}
+.dmme{text-align:right}.dmme .txt{display:inline-block;background:#ffd76a;color:#20103a;border-radius:14px;padding:8px 12px}
+.dmother .txt{display:inline-block;background:#232b5e;border-radius:14px;padding:8px 12px}
 .pubbtns button{flex:1;background:#1b2350;border:1px solid rgba(255,215,106,.5);color:#ffe9a8;border-radius:14px;padding:14px 4px;font-size:16px;font-weight:700;cursor:pointer}
 </style></head><body>
 <div class="topbar">
@@ -1052,18 +1161,31 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
   <label>圣经经文出处（可选）</label><input type="text" id="pubBible" placeholder="比如：创世纪 1:3">
   <label>天使特效（每款不重复，选一个）</label>
   <div class="chips" id="effectChips"></div>
+  <label>剪辑预览（选视频后可调开始/结束、倍速、滤镜；发布保存设置）</label>
+  <video id="pubPreview" controls playsinline style="width:100%;max-height:300px;background:#000;border-radius:14px;display:none"></video>
+  <div id="trimBox" style="display:none"><label>开始秒 <span id="trimStartVal">0</span></label><input type="range" id="trimStart" min="0" max="60" step="0.5" value="0">
+  <label>结束秒 <span id="trimEndVal">0</span></label><input type="range" id="trimEnd" min="0" max="60" step="0.5" value="0">
+  <label>倍速</label><select id="pubSpeed"><option value="0.5">0.5x 慢放</option><option value="1" selected>1x 原速</option><option value="1.5">1.5x</option><option value="2">2x 快放</option></select>
+  <label>滤镜</label><div class="chips" id="filterChips"><button class="chip on" data-filter="">原图</button><button class="chip" data-filter="warm">暖阳</button><button class="chip" data-filter="gold">金光</button><button class="chip" data-filter="ice">清透</button><button class="chip" data-filter="mono">黑白</button></div></div>
+  <label>位置</label><div class="row"><input type="text" id="pubLocation" placeholder="比如：河南·濮阳"><button class="sendbtn" id="pubLocate">定位</button></div>
+  <label>谁可以看</label><select id="pubVisibility"><option value="public">公开 · 所有人可见</option><option value="followers">关注我的人可见</option><option value="private">私密 · 仅自己可见</option></select>
+  <label><input type="checkbox" id="pubAllowComment" checked> 允许评论</label>
+  <div class="row" style="margin:12px 0"><button class="ghostbtn" id="pubDraft" style="flex:1">存草稿</button><button class="ghostbtn" id="pubDraftLoad" style="flex:1">打开草稿</button></div>
   <button class="bigbtn" id="pubGo" style="width:100%">发布</button>
 </div></div>
 
 <div class="sheet" id="commentSheet"><div class="panel">
   <h3><span id="commentTitle">评论</span><button class="closeX" onclick="closeSheet('commentSheet')">✕</button></h3><div id="commentList"></div>
+  <div class="chips" id="commentEmoji"><button class="chip">🙏</button><button class="chip">❤️</button><button class="chip">✨</button><button class="chip">👏</button><button class="chip">😊</button><button class="chip">🔥</button></div>
   <div class="row" style="margin-top:14px"><input type="text" id="commentInput" placeholder="说点什么…"><button class="sendbtn" id="commentSend">发送</button></div>
 </div></div>
 
 <div class="sheet" id="searchSheet"><div class="panel">
   <h3>搜索</h3>
   <div class="row"><input type="text" id="searchInput" placeholder="搜视频、话题、作者、星语号"><button class="sendbtn" id="searchGo">搜索</button></div>
-  <div id="searchUsers" style="margin-top:12px"></div>
+  <div class="ptabs"><div class="ptab on" data-stab="all">综合</div><div class="ptab" data-stab="users">用户</div><div class="ptab" data-stab="topics">话题</div><div class="ptab" data-stab="videos">视频</div></div>
+  <div id="searchUsers" style="margin-top:12px"></div><div id="searchTopics"></div>
+  <p class="hint">热门话题</p><div class="chips"><button class="chip" data-tag="福音">#福音</button><button class="chip" data-tag="圣经">#圣经</button><button class="chip" data-tag="敬拜">#敬拜</button><button class="chip" data-tag="祷告">#祷告</button></div>
 </div></div>
 
 <div class="sheet" id="shareSheet"><div class="panel">
@@ -1092,6 +1214,10 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
 </div></div>
 <div class="sheet" id="liveSheet"><div class="panel" id="livePanel"></div></div>
 <div class="sheet" id="profileSheet"><div class="panel" id="profilePanel"></div></div>
+<div class="sheet" id="settingsSheet"><div class="panel" id="settingsPanel"></div></div>
+<div class="sheet" id="editSheet"><div class="panel" id="editPanel"></div></div>
+<div class="sheet" id="dmSheet"><div class="panel" id="dmPanel"></div></div>
+<div class="sheet" id="listSheet"><div class="panel" id="listPanel"></div></div>
 <div id="toast"></div>
 
 <script>
@@ -1141,7 +1267,7 @@ function slideHtml(v){
       '<span class="lv">LV'+v.author.level+'</span>' + medals + '</div>' +
       (v.title ? '<div class="title">'+esc(v.title)+'</div>' : "") +
       (v.caption ? '<div class="cap">'+esc(v.caption)+'</div>' : "") +
-      (v.author.city ? '<div class="cap">📍 '+esc(v.author.city)+'</div>' : "") +
+      ((v.location||v.author.city) ? '<div class="cap">📍 '+esc(v.location||v.author.city)+'</div>' : "") +
       (v.bible_ref ? '<div class="bible">📖 '+esc(v.bible_ref)+'</div>' : "") +
       (tags ? '<div class="tags">'+tags+'</div>' : "") +
     '</div></section>';
@@ -1419,7 +1545,9 @@ $("pubGo").onclick = function(){
     return api("/api/videos", { method:"POST", body:{
       title: $("pubTitle").value.trim(), caption: $("pubCaption").value.trim(),
       tags: $("pubTags").value.trim(), bible_ref: $("pubBible").value.trim(),
-      effect: state.effect, media_key: keys[0], cover_key: keys[1], external_url: external || null } });
+      effect: state.effect, media_key: keys[0], cover_key: keys[1], external_url: external || null,
+      visibility: $("pubVisibility").value, location: $("pubLocation").value.trim(),
+      allow_comment: $("pubAllowComment").checked, filter: state.pubFilter||"" } });
   }).then(function(d){
     closeSheet("publishSheet"); toast("发布成功 ✦");
     // 立即把新视频插到推荐流顶部，不再重新拉一遍信息流
@@ -1456,7 +1584,7 @@ $("commentSend").onclick = function(){
 };
 
 // 主页
-function openProfile(userId){
+function openProfile(userId){ state.profileUserId=userId;
   $("profileSheet").className = "sheet open";
   $("profilePanel").innerHTML = '<p class="hint">加载中…</p>';
   api("/api/users/"+userId).then(function(d){
@@ -1466,17 +1594,21 @@ function openProfile(userId){
         var thumb = v.cover_url ? '<img src="'+esc(v.cover_url)+'" alt="">'
           : v.media_type==="image" ? '<img src="'+esc(v.media_url)+'" alt="">'
           : '<video src="'+esc(v.media_url)+'" preload="metadata" muted playsinline></video>';
-        return '<div class="cell" data-open-video="'+v.id+'">'+thumb+'<span>♥ '+v.like_count+'</span></div>';
+        return '<div class="cell" data-open-video="'+v.id+'">'+thumb+'<span>♥ '+v.like_count+'</span>'+
+        (isMe?'<button data-vis="'+v.id+'" data-cur="'+(v.visibility||"public")+'" style="position:absolute;top:5px;right:5px;background:rgba(0,0,0,.65);color:#fff;border:none;border-radius:8px;padding:4px 7px">'+(v.visibility==="private"?"私密":"公开")+'</button>':"")+'</div>';
       }).join("");
     }
     var profileTab = "works";
     $("profilePanel").innerHTML =
+      '<div class="coverbg" '+(u.cover_url?'style="background-image:url('+esc(u.cover_url)+')"':"")+'></div>' +
+      '<div style="display:flex;justify-content:space-between;margin-top:8px"><button class="ghostbtn" id="profileShare">分享主页</button>' +
+      (isMe?'<button class="ghostbtn" id="openSettings">☰ 设置</button>':"")+'</div>' +
       '<div class="profilehead">' + avatarHtml(u) +
       '<div style="font-size:21px;font-weight:800;margin-top:10px" class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</div>' +
       '<div class="hint">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+(u.city ? " · 📍"+esc(u.city) : "")+(u.medals.length ? " · "+u.medals.join(" / ") : "")+'</div>' +
       (u.bio ? '<div>'+esc(u.bio)+'</div>' : "") +
-      '<div class="stats"><div><b>'+d.stats.following+'</b>关注</div><div><b>'+d.stats.followers+'</b>粉丝</div><div><b>'+d.stats.likes_received+'</b>获赞</div></div>' +
-      (isMe ? '<div class="row" style="margin:6px 0"><input type="text" id="cityInput" placeholder="你的城市（同城用）" value="'+esc(u.city||"")+'"><button class="sendbtn" id="citySave">保存城市</button></div>' +
+      '<div class="stats"><div data-list="following" style="cursor:pointer"><b>'+d.stats.following+'</b>关注</div><div data-list="followers" style="cursor:pointer"><b>'+d.stats.followers+'</b>粉丝</div><div><b>'+d.stats.likes_received+'</b>获赞</div></div>' +
+      (isMe ? '<div class="row" style="margin:8px 0"><button class="bigbtn" id="editProfile" style="flex:1">编辑资料</button><button class="ghostbtn" id="myDrafts" style="flex:1">草稿箱</button></div><div class="row" style="margin:6px 0"><input type="text" id="cityInput" placeholder="你的城市（同城用）" value="'+esc(u.city||"")+'"><button class="sendbtn" id="citySave">保存城市</button></div>' +
               '<div style="margin:10px 0;text-align:left"><button class="ghostbtn" id="changePassToggle" style="width:100%">🔑 修改密码</button>' +
               '<div id="changePassBox" style="display:none;margin-top:10px">' +
               '<label>旧密码</label><input type="password" id="oldPass" placeholder="现在的密码" autocomplete="current-password">' +
@@ -1485,14 +1617,15 @@ function openProfile(userId){
               '<button class="bigbtn" id="changePassGo" style="width:100%">确认修改密码</button>' +
               '<p class="hint">改完其他设备自动退出登录，这台手机保持登录。忘记旧密码就退出后点「忘记密码」用恢复码重置。</p></div></div>' +
               '<button class="ghostbtn" id="logoutBtn">退出登录</button>'
-            : '<button class="bigbtn" id="profileFollow">'+(d.following?"已关注":"＋ 关注")+'</button>') +
+            : '<div class="row"><button class="bigbtn" id="profileFollow" style="flex:1">'+(d.following?"已关注":"＋ 关注")+'</button><button class="ghostbtn" data-dm="'+u.id+'" style="flex:1">私信</button><button class="ghostbtn" id="profileBlock">拉黑</button></div>') +
       '</div>' +
       '<div class="ptabs"><div class="ptab on" data-ptab="works">作品 '+d.videos.length+'</div>' +
       '<div class="ptab" data-ptab="likes">喜欢 '+(d.liked_videos||[]).length+'</div>' +
-      '<div class="ptab" data-ptab="favorites">收藏 '+(d.favorite_videos||[]).length+'</div></div>' +
+      '<div class="ptab" data-ptab="favorites">收藏 '+(d.favorite_videos||[]).length+'</div>' +
+      (isMe?'<div class="ptab" data-ptab="private">私密 '+(d.private_videos||[]).length+'</div>':"")+'</div>' +
       '<div id="profileGrid"></div>';
     function renderProfileGrid(){
-      var list = profileTab==="works" ? d.videos : profileTab==="likes" ? (d.liked_videos||[]) : (d.favorite_videos||[]);
+      var list = profileTab==="works" ? d.videos : profileTab==="likes" ? (d.liked_videos||[]) : profileTab==="private" ? (d.private_videos||[]) : (d.favorite_videos||[]);
       $("profileGrid").innerHTML = list.length ? '<div class="grid">'+cellsOf(list)+'</div>'
         : '<p class="hint" style="text-align:center;margin-top:16px">这里还没有视频</p>';
       $("profilePanel").querySelectorAll("[data-ptab]").forEach(function(t){
@@ -1515,6 +1648,8 @@ function openProfile(userId){
       api("/api/users/"+u.id+"/follow", { method:"POST", body:{} }).then(function(){ openProfile(u.id); })
         .catch(function(e){ toast(e.message); });
     };
+    var blk=$("profileBlock"); if(blk) blk.onclick=function(){if(!requireLogin())return;
+      api("/api/users/"+u.id+"/block",{method:"POST",body:{}}).then(function(d){toast(d.blocked?"已拉黑":"已取消拉黑");}).catch(function(e){toast(e.message);});};
     var cpt = $("changePassToggle");
     if(cpt) cpt.onclick = function(){
       var box = $("changePassBox");
@@ -1777,4 +1912,163 @@ if(state.token){
     state.token=""; store.del("xingshi_token");
   }).then(loadFeed);
 } else loadFeed();
+
+// ===== v3.0 设置 / 编辑资料 / 私信 / 搜索 / 剪辑 =====
+state.pubFilter="";
+function setRow(icon,title,sub,id){return '<button class="setrow" id="'+id+'"><span>'+icon+' '+title+(sub?'<small>'+sub+'</small>':"")+'</span><b>›</b></button>';}
+function toggleRow(title,sub,key,val){return '<div class="setrow"><span>'+title+'<small>'+sub+'</small></span><div class="switch '+(val==="1"?"on":"")+'" data-setting="'+key+'"><i></i></div></div>';}
+function openSettings(){
+  if(!requireLogin())return; $("settingsSheet").className="sheet open";
+  $("settingsPanel").innerHTML='<h3>设置<button class="closeX" onclick="closeSheet(\\'settingsSheet\\')">✕</button></h3><p class="hint">加载中…</p>';
+  Promise.all([api("/api/me"),api("/api/settings")]).then(function(rs){
+    var me=rs[0].user,st=rs[1].settings; state.me=me;
+    $("settingsPanel").innerHTML='<h3>设置<button class="closeX" onclick="closeSheet(\\'settingsSheet\\')">✕</button></h3>'+
+    '<p class="hint">'+esc(me.name)+' · 星语号 '+esc(me.xingyu_no)+' · LV'+me.level+'</p>'+
+    '<h4 style="margin:14px 0 8px">账号与安全</h4>'+
+    setRow("👤","编辑资料","头像、背景、昵称、简介、城市","setEdit")+
+    setRow("🔑","修改密码","旧密码验证后修改","setPass")+
+    setRow("📱","绑定手机号",me.phone?("已绑 "+esc(me.phone)):"未绑定，绑了能手机号登录","setBindPhone")+
+    setRow("📧","绑定邮箱",me.email?("已绑 "+esc(me.email)):"未绑定，绑了能邮箱登录","setBindEmail")+
+    setRow("🛟","恢复码","重新生成，旧恢复码作废","setRecovery")+
+    setRow("🌐","各大平台登录","Google/GitHub已开通，其余待开通说明","setOauth")+
+    '<h4 style="margin:14px 0 8px">隐私</h4>'+
+    toggleRow("私密账号","开启后主页标注私密","private_account",st.private_account)+
+    toggleRow("喜欢/收藏仅自己可见","别人看不到你的喜欢和收藏","likes_private",st.likes_private)+
+    toggleRow("允许私信","关闭后别人不能给你发私信","allow_dm",st.allow_dm==="0"?"0":"1")+
+    toggleRow("显示在线状态","朋友页显示在线","show_online",st.show_online)+
+    '<h4 style="margin:14px 0 8px">通知</h4>'+
+    toggleRow("点赞通知","有人赞你时提醒","notify_like",st.notify_like==="0"?"0":"1")+
+    toggleRow("评论通知","有人评论你时提醒","notify_comment",st.notify_comment==="0"?"0":"1")+
+    toggleRow("关注通知","有人关注你时提醒","notify_follow",st.notify_follow==="0"?"0":"1")+
+    '<h4 style="margin:14px 0 8px">通用</h4>'+
+    toggleRow("自动播放","滑到视频自动播放","autoplay",st.autoplay==="0"?"0":"1")+
+    toggleRow("省流量模式","降低预加载","data_saver",st.data_saver)+
+    setRow("🧹","清理缓存","清理本机草稿和临时数据","setCache")+
+    setRow("ℹ️","关于星视","版本 3.0.0 · © song / 福音传递爱 · 星语","setAbout")+
+    setRow("📄","用户协议与隐私说明","原创品牌，合法公开片源","setTerms")+
+    '<button class="bigbtn" id="setLogout" style="width:100%;margin-top:14px">退出登录</button>';
+    $("setEdit").onclick=function(){closeSheet("settingsSheet");openEditProfile();};
+    $("setPass").onclick=function(){closeSheet("settingsSheet");openProfile(me.id);setTimeout(function(){var t=$("changePassToggle");if(t)t.click();},500);};
+    $("setBindPhone").onclick=function(){var v=prompt("输入要绑定的手机号");if(v)api("/api/auth/bind",{method:"POST",body:{phone:v}}).then(function(){toast("手机号已绑定");openSettings();}).catch(function(e){toast(e.message);});};
+    $("setBindEmail").onclick=function(){var v=prompt("输入要绑定的邮箱");if(v)api("/api/auth/bind",{method:"POST",body:{email:v}}).then(function(){toast("邮箱已绑定");openSettings();}).catch(function(e){toast(e.message);});};
+    $("setRecovery").onclick=function(){if(confirm("重新生成恢复码？旧恢复码立刻作废"))api("/api/auth/recovery-code",{method:"POST",body:{}}).then(function(d){alert("新恢复码（只显示一次，请保存）：\\n"+d.recovery_code);}).catch(function(e){toast(e.message);});};
+    $("setOauth").onclick=function(){window.open("/oauth-setup","_blank");};
+    $("setCache").onclick=function(){try{localStorage.removeItem("xingshi_draft");}catch(e){} toast("缓存已清理");};
+    $("setAbout").onclick=function(){alert("星视 · 福音短视频 v3.0.0\\n原创品牌 © song / 福音传递爱 · 星语\\n与星聊同账号，影视只接合法公开片源与用户上传。");};
+    $("setTerms").onclick=function(){alert("用户协议与隐私说明：账号数据存于你的服务器数据库；不要上传侵权内容；私密作品仅自己可见；可随时退出登录、改密码、拉黑和举报。");};
+    $("setLogout").onclick=function(){state.token="";state.me=null;store.del("xingshi_token");closeSheet("settingsSheet");closeSheet("profileSheet");toast("已退出");loadFeed();};
+    $("settingsPanel").querySelectorAll("[data-setting]").forEach(function(el){el.onclick=function(){
+      var on=el.classList.contains("on")?"0":"1";var body={};body[el.getAttribute("data-setting")]=on;
+      api("/api/settings",{method:"POST",body:body}).then(function(){el.classList.toggle("on",on==="1");toast("已保存");}).catch(function(e){toast(e.message);});
+    };});
+  }).catch(function(e){toast(e.message);});
+}
+var avatarPre=null,bgPre=null;
+function openEditProfile(){
+  if(!requireLogin())return; $("editSheet").className="sheet open";
+  api("/api/me").then(function(d){var me=d.user;state.me=me;
+    $("editPanel").innerHTML='<h3>编辑资料<button class="closeX" onclick="closeSheet(\\'editSheet\\')">✕</button></h3>'+
+    '<div style="text-align:center">'+avatarHtml(me)+'<div class="hint">星语号 '+esc(me.xingyu_no)+'（不可改）</div></div>'+
+    '<label>更换头像</label><input type="file" id="editAvatar" accept="image/*" style="margin-bottom:12px">'+
+    '<label>主页背景图</label><input type="file" id="editBg" accept="image/*" style="margin-bottom:12px">'+
+    '<label>昵称</label><input type="text" id="editName" value="'+esc(me.name)+'">'+
+    '<label>简介</label><textarea id="editBio" placeholder="介绍一下自己…">'+esc(me.bio||"")+'</textarea>'+
+    '<label>城市（同城用）</label><input type="text" id="editCity" value="'+esc(me.city||"")+'" placeholder="比如：濮阳">'+
+    '<button class="bigbtn" id="editSave" style="width:100%">保存</button>';
+    avatarPre=null;bgPre=null;
+    $("editAvatar").onchange=function(){var f=this.files[0];if(f)avatarPre=compressImage(f).then(uploadFile);};
+    $("editBg").onchange=function(){var f=this.files[0];if(f)bgPre=compressImage(f).then(uploadFile);};
+    $("editSave").onclick=function(){
+      Promise.all([avatarPre?avatarPre.catch(function(){return null;}):null,bgPre?bgPre.catch(function(){return null;}):null]).then(function(keys){
+        return api("/api/profile",{method:"POST",body:{name:$("editName").value.trim(),bio:$("editBio").value.trim(),city:$("editCity").value.trim(),avatar_key:keys[0],cover_key:keys[1]}});
+      }).then(function(r){state.me=r.user;toast("资料已保存");closeSheet("editSheet");openProfile(r.user.id);}).catch(function(e){toast(e.message);});
+    };
+  }).catch(function(e){toast(e.message);});
+}
+function openDm(userId){
+  if(!requireLogin())return; $("dmSheet").className="sheet open"; $("dmPanel").innerHTML='<p class="hint">加载中…</p>';
+  api("/api/dm/"+userId).then(function(d){
+    $("dmPanel").innerHTML='<h3>'+esc(d.other?d.other.name:"私信")+'<button class="closeX" onclick="closeSheet(\\'dmSheet\\')">✕</button></h3>'+
+    '<div style="max-height:52dvh;overflow-y:auto">'+(d.messages.length?d.messages.map(function(m){
+      return '<div class="'+(m.from_id===state.me.id?"dmme":"dmother")+'" style="margin:9px 0"><span class="txt">'+esc(m.content)+'</span></div>';}).join(""):'<p class="hint">还没有私信，打个招呼吧。</p>')+'</div>'+
+    '<div class="row" style="margin-top:12px"><input type="text" id="dmInput" placeholder="发私信…"><button class="sendbtn" id="dmSend">发送</button></div>';
+    $("dmSend").onclick=function(){var t=$("dmInput").value.trim();if(!t)return;
+      api("/api/dm/"+userId,{method:"POST",body:{content:t}}).then(function(){openDm(userId);}).catch(function(e){toast(e.message);});};
+  }).catch(function(e){toast(e.message);});
+}
+function openUserList(userId,kind){
+  $("listSheet").className="sheet open";$("listPanel").innerHTML='<p class="hint">加载中…</p>';
+  api("/api/users/"+userId+"/"+kind).then(function(d){
+    $("listPanel").innerHTML='<h3>'+(kind==="followers"?"粉丝":"关注")+'<button class="closeX" onclick="closeSheet(\\'listSheet\\')">✕</button></h3>'+
+    (d.users.length?d.users.map(function(u){return '<div class="friendrow">'+avatarHtml(u)+'<div style="flex:1"><b class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</b><div class="hint">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+'</div></div><button class="ghostbtn" data-dm="'+u.id+'">私信</button></div>';}).join(""):'<p class="hint">还没有人。</p>');
+  }).catch(function(e){toast(e.message);});
+}
+// 消息页：通知 + 私信入口
+var _openMessages=openMessages;
+openMessages=function(){
+  if(!requireLogin())return; closePages();setNav("messagesBtn");$("messagesPage").className="page open";
+  $("messagesBody").innerHTML='<div class="ptabs"><div class="ptab on" id="msgTabNotif">通知</div><div class="ptab" id="msgTabDm">私信</div></div><div id="msgContent"><p class="hint">加载中…</p></div>';
+  function showNotif(){api("/api/notifications").then(function(d){updateBadge(0);
+    $("msgContent").innerHTML=d.notifications.length?d.notifications.map(function(n){
+      return '<div class="msgitem">'+avatarHtml(n.from)+'<div style="flex:1"><b class="'+nameClass(n.from.name_style)+'">'+esc(n.from.name)+'</b> '+(NOTIF_TEXT[n.type]||(n.type==="dm"?"给你发了私信":""))+(n.text?'<div style="opacity:.8">'+esc(n.text)+'</div>':"")+'</div>'+(n.is_read?"":'<span class="dot"></span>')+'</div>';}).join(""):'<p class="hint">还没有通知。</p>';
+    api("/api/notifications/read",{method:"POST",body:{}}).catch(function(){});}).catch(function(e){toast(e.message);});}
+  function showDm(){api("/api/dm").then(function(d){
+    $("msgContent").innerHTML=d.threads.length?d.threads.map(function(t){
+      return '<div class="msgitem" data-dm="'+t.user.id+'" style="cursor:pointer">'+avatarHtml(t.user)+'<div style="flex:1"><b class="'+nameClass(t.user.name_style)+'">'+esc(t.user.name)+'</b><div style="opacity:.8">'+esc(t.last)+'</div></div>'+(t.unread?'<span class="dot"></span>':"")+'</div>';}).join(""):'<p class="hint">还没有私信。去作者主页点私信，或朋友页找人。</p>';}).catch(function(e){toast(e.message);});}
+  $("msgTabNotif").onclick=function(){this.className="ptab on";$("msgTabDm").className="ptab";showNotif();};
+  $("msgTabDm").onclick=function(){this.className="ptab on";$("msgTabNotif").className="ptab";showDm();};
+  showNotif();
+};
+// 搜索综合
+$("searchGo").onclick=function(){
+  var q=$("searchInput").value.trim();if(!q)return;
+  api("/api/search?q="+encodeURIComponent(q)).then(function(d){
+    $("searchUsers").innerHTML='<h4>用户</h4>'+(d.users.length?d.users.map(function(u){
+      return '<div class="friendrow">'+avatarHtml(u)+'<div style="flex:1"><b class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</b><div class="hint">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+'</div></div></div>';}).join(""):'<p class="hint">没找到用户</p>');
+    $("searchTopics").innerHTML='<h4 style="margin-top:12px">话题</h4>'+(d.topics.length?d.topics.map(function(t){
+      return '<button class="chip" data-tag="'+esc(t.tag)+'">#'+esc(t.tag)+' · '+t.count+'</button> ';}).join(""):'<p class="hint">没找到话题，下面看相关视频</p>');
+  }).catch(function(){});
+  state.tab="foryou";$("tabForYou").className="tab on";$("tabFollowing").className="tab";$("tabCity").className="tab";
+  closePages();setNav("homeBtn");loadFeed("&q="+encodeURIComponent(q));
+  toast("相关视频在信息流，关搜索上下滑看");
+};
+document.querySelectorAll("[data-stab]").forEach(function(t){t.onclick=function(){
+  document.querySelectorAll("[data-stab]").forEach(function(x){x.className="ptab";});t.className="ptab on";
+  var k=t.getAttribute("data-stab");
+  $("searchUsers").style.display=(k==="all"||k==="users")?"block":"none";
+  $("searchTopics").style.display=(k==="all"||k==="topics")?"block":"none";
+  if(k==="videos")$("searchGo").click();
+};});
+// 发布剪辑/定位/草稿/滤镜
+$("pubFile").addEventListener("change",function(){previewPub(this.files[0]);});
+$("pubCapture").addEventListener("change",function(){previewPub(this.files[0]);});
+function previewPub(f){if(!f||!f.type.startsWith("video/"))return;var v=$("pubPreview");v.src=URL.createObjectURL(f);v.style.display="block";$("trimBox").style.display="block";
+  v.onloadedmetadata=function(){var d=Math.floor(v.duration||0);$("trimStart").max=d;$("trimEnd").max=d;$("trimEnd").value=d;$("trimEndVal").textContent=d;};}
+$("trimStart").oninput=function(){$("trimStartVal").textContent=this.value;$("pubPreview").currentTime=+this.value;};
+$("trimEnd").oninput=function(){$("trimEndVal").textContent=this.value;};
+$("pubSpeed").onchange=function(){$("pubPreview").playbackRate=+this.value;};
+$("filterChips").addEventListener("click",function(ev){var b=ev.target.closest("[data-filter]");if(!b)return;state.pubFilter=b.getAttribute("data-filter");
+  this.querySelectorAll(".chip").forEach(function(c){c.className="chip";});b.className="chip on";
+  var map={warm:"sepia(.4) saturate(1.3)",gold:"sepia(.6) hue-rotate(-10deg) saturate(1.5)",ice:"saturate(.8) hue-rotate(15deg) brightness(1.1)",mono:"grayscale(1)"};
+  $("pubPreview").style.filter=map[state.pubFilter]||"";});
+$("pubLocate").onclick=function(){if(!navigator.geolocation)return toast("这台手机不支持定位");
+  navigator.geolocation.getCurrentPosition(function(pos){$("pubLocation").value="📍 "+pos.coords.latitude.toFixed(3)+","+pos.coords.longitude.toFixed(3);toast("已定位，可改成城市名");},
+  function(){toast("定位被拒绝，可手动填城市");});};
+$("pubDraft").onclick=function(){try{localStorage.setItem("xingshi_draft",JSON.stringify({title:$("pubTitle").value,caption:$("pubCaption").value,tags:$("pubTags").value,bible:$("pubBible").value,location:$("pubLocation").value,visibility:$("pubVisibility").value}));toast("草稿已存本机");}catch(e){toast("草稿保存失败");}};
+$("pubDraftLoad").onclick=function(){try{var d=JSON.parse(localStorage.getItem("xingshi_draft")||"null");if(!d)return toast("没有草稿");
+  $("pubTitle").value=d.title||"";$("pubCaption").value=d.caption||"";$("pubTags").value=d.tags||"";$("pubBible").value=d.bible||"";$("pubLocation").value=d.location||"";$("pubVisibility").value=d.visibility||"public";toast("草稿已打开，重新选视频发布");}catch(e){toast("草稿读取失败");}};
+$("commentEmoji").addEventListener("click",function(ev){if(ev.target.classList.contains("chip"))$("commentInput").value+=ev.target.textContent;});
+// 全局新入口委托
+document.addEventListener("click",function(ev){
+  var t;
+  if(ev.target.id==="openSettings")openSettings();
+  else if(ev.target.id==="editProfile")openEditProfile();
+  else if(ev.target.id==="myDrafts"){closeSheet("profileSheet");openPublish();setTimeout(function(){$("pubDraftLoad").click();},100);}
+  else if(ev.target.id==="profileShare"){var link=location.origin+"/#user-"+(state.me?state.me.id:"");if(navigator.clipboard)navigator.clipboard.writeText(link);toast("主页链接已复制");}
+  else if(ev.target.id==="profileDm"){var uid=ev.target.closest(".panel")?null:null; /* handled below via data */}
+  else if((t=ev.target.closest("[data-dm]")))openDm(t.getAttribute("data-dm"));
+  else if((t=ev.target.closest("[data-list]"))){var pid=state.profileUserId;if(pid)openUserList(pid,t.getAttribute("data-list"));}
+  else if((t=ev.target.closest("[data-vis]"))){ev.stopPropagation();var cur=t.getAttribute("data-cur");var next=cur==="private"?"public":"private";
+    api("/api/videos/"+t.getAttribute("data-vis")+"/visibility",{method:"POST",body:{visibility:next}}).then(function(){toast(next==="private"?"已设私密，仅自己可见":"已公开");if(state.me)openProfile(state.me.id);}).catch(function(e){toast(e.message);});}
+});
 </script></body></html>`;
