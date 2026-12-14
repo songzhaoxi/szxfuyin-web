@@ -795,7 +795,7 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"3.0.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password","settings","edit-profile","private-works","dm","search-topics","publish-trim","report-block"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"3.1.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password","settings","edit-profile","private-works","dm","search-topics","publish-trim","report-block"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
       if(path === "/oauth-setup") return oauthSetupPage(request, env);
       if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
@@ -1088,6 +1088,58 @@ input[type=range]{width:100%;accent-color:#ffd76a}
 .dmme{text-align:right}.dmme .txt{display:inline-block;background:#ffd76a;color:#20103a;border-radius:14px;padding:8px 12px}
 .dmother .txt{display:inline-block;background:#232b5e;border-radius:14px;padding:8px 12px}
 .pubbtns button{flex:1;background:#1b2350;border:1px solid rgba(255,215,106,.5);color:#ffe9a8;border-radius:14px;padding:14px 4px;font-size:16px;font-weight:700;cursor:pointer}
+/* 大字清晰版 v3.1：手机字号图标全面放大 */
+body{font-size:19px;line-height:1.55}
+.topbar{gap:14px;padding:calc(16px + env(safe-area-inset-top)) 18px 14px}
+.livebtn{font-size:19px;padding:10px 18px}
+.tabs{gap:26px}.tab{font-size:23px;padding-bottom:6px}
+.iconbtn{font-size:34px;min-width:48px;min-height:48px}
+.bottombar{padding:12px 0 calc(12px + env(safe-area-inset-bottom))}
+.bottombar button{font-size:19px;gap:4px;min-height:60px}
+.bottombar .plus{width:76px;height:50px;font-size:34px;border-radius:16px}
+.badge{font-size:14px;min-width:24px;height:24px;line-height:24px;border-radius:12px}
+.rail{right:14px;bottom:140px;gap:24px}
+.rail button{font-size:42px}.rail .cnt{font-size:17px;margin-top:-18px}
+.avatar{width:68px;height:68px;font-size:30px}
+.followplus{width:28px;height:28px;font-size:22px;margin-top:-18px}
+.meta{left:18px;right:104px;bottom:calc(112px + env(safe-area-inset-bottom))}
+.meta .author{font-size:24px}.meta .title{font-size:22px;line-height:1.5}
+.meta .cap{font-size:20px}.meta .bible{font-size:18px;padding:7px 14px}
+.meta .tags{font-size:19px}.lv,.medal{font-size:15px;padding:3px 10px}
+.effect{font-size:18px;padding:8px 16px;top:calc(86px + env(safe-area-inset-top))}
+.disc{width:60px;height:60px}
+.empty h2{font-size:32px}.empty p{font-size:20px;max-width:420px}
+.bigbtn{font-size:23px;padding:17px 44px}
+.panel{padding:26px 22px calc(26px + env(safe-area-inset-bottom))}
+.panel h3{font-size:26px}.page h2{font-size:30px}
+.panel input[type=text],.panel input[type=email],.panel input[type=password],.panel textarea,.panel select{font-size:21px;padding:17px 18px;border-radius:16px}
+.panel label{font-size:18px}.hint{font-size:17px}
+.chip{font-size:19px;padding:10px 18px}
+.sendbtn{font-size:21px;padding:0 28px}.ghostbtn{font-size:20px;padding:14px 30px}
+.comment .avatar{width:52px;height:52px;font-size:22px}
+.comment .who{font-size:18px}.comment .txt{font-size:21px}
+#toast{font-size:20px;padding:14px 26px;bottom:140px}
+.grid .cell span{font-size:17px}
+.profilehead .avatar{width:112px;height:112px;font-size:48px}
+.stats{font-size:19px;gap:44px}.stats b{font-size:27px}
+.ptab{font-size:22px}.ptabs{gap:34px}
+.sharegrid button{font-size:18px;padding:20px 4px}.sharegrid button span{font-size:36px}
+.livetag{font-size:15px}.closeX{font-size:32px;min-width:48px;min-height:48px}
+.setrow{font-size:22px;padding:20px}.setrow small{font-size:17px}
+.pubbtns button{font-size:22px;padding:19px 4px}
+.page{bottom:calc(84px + env(safe-area-inset-bottom));padding:calc(20px + env(safe-area-inset-top)) 18px 30px}
+.switch{width:64px;height:36px;border-radius:18px}.switch i{width:30px;height:30px}.switch.on i{left:31px}
+@media(max-width:380px){.tab{font-size:21px}.tabs{gap:18px}.livebtn{font-size:17px;padding:8px 13px}.bottombar button{font-size:17px}}
+
+.empty{background:radial-gradient(90% 60% at 50% 32%,#2a3578 0%,#141b45 45%,#070b1d 100%);gap:20px}
+.empty h2{letter-spacing:2px;text-shadow:0 0 24px rgba(255,215,106,.45)}
+.empty p{opacity:.9}
+.slide{background:radial-gradient(120% 90% at 50% 0%,#232e6e 0%,#070b1d 62%)}
+button{transition:transform .12s ease,opacity .12s ease}button:active{transform:scale(.96)}
+.panel{box-shadow:0 -12px 44px rgba(0,0,0,.55)}
+.setrow,.liveroom{box-shadow:0 4px 18px rgba(0,0,0,.28)}
+#feed{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+img,video{image-rendering:auto}
 </style></head><body>
 <div class="topbar">
   <button class="livebtn" id="liveBtn">📺 直播</button>
@@ -1096,11 +1148,11 @@ input[type=range]{width:100%;accent-color:#ffd76a}
 </div>
 <div id="feed"></div>
 <div class="bottombar">
-  <button id="homeBtn" class="on"><span style="font-size:21px">⌂</span>首页</button>
-  <button id="friendsBtn"><span style="font-size:21px">👥</span>朋友</button>
+  <button id="homeBtn" class="on"><span style="font-size:30px">⌂</span>首页</button>
+  <button id="friendsBtn"><span style="font-size:30px">👥</span>朋友</button>
   <button class="plus" id="publishBtn" aria-label="发布">＋</button>
-  <button id="messagesBtn"><span style="font-size:21px">💬</span>消息<span class="badge" id="msgBadge"></span></button>
-  <button id="meBtn"><span style="font-size:21px">☺</span>我</button>
+  <button id="messagesBtn"><span style="font-size:30px">💬</span>消息<span class="badge" id="msgBadge"></span></button>
+  <button id="meBtn"><span style="font-size:30px">☺</span>我</button>
 </div>
 <div class="page" id="friendsPage"><h2>朋友</h2><div id="friendsBody"><p class="hint">加载中…</p></div></div>
 <div class="page" id="messagesPage"><h2>消息</h2><div id="messagesBody"><p class="hint">加载中…</p></div></div>
@@ -1604,7 +1656,7 @@ function openProfile(userId){ state.profileUserId=userId;
       '<div style="display:flex;justify-content:space-between;margin-top:8px"><button class="ghostbtn" id="profileShare">分享主页</button>' +
       (isMe?'<button class="ghostbtn" id="openSettings">☰ 设置</button>':"")+'</div>' +
       '<div class="profilehead">' + avatarHtml(u) +
-      '<div style="font-size:21px;font-weight:800;margin-top:10px" class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</div>' +
+      '<div style="font-size:30px;font-weight:800;margin-top:10px" class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</div>' +
       '<div class="hint">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+(u.city ? " · 📍"+esc(u.city) : "")+(u.medals.length ? " · "+u.medals.join(" / ") : "")+'</div>' +
       (u.bio ? '<div>'+esc(u.bio)+'</div>' : "") +
       '<div class="stats"><div data-list="following" style="cursor:pointer"><b>'+d.stats.following+'</b>关注</div><div data-list="followers" style="cursor:pointer"><b>'+d.stats.followers+'</b>粉丝</div><div><b>'+d.stats.likes_received+'</b>获赞</div></div>' +
@@ -1944,7 +1996,7 @@ function openSettings(){
     toggleRow("自动播放","滑到视频自动播放","autoplay",st.autoplay==="0"?"0":"1")+
     toggleRow("省流量模式","降低预加载","data_saver",st.data_saver)+
     setRow("🧹","清理缓存","清理本机草稿和临时数据","setCache")+
-    setRow("ℹ️","关于星视","版本 3.0.0 · © song / 福音传递爱 · 星语","setAbout")+
+    setRow("ℹ️","关于星视","版本 3.1.0 · © song / 福音传递爱 · 星语","setAbout")+
     setRow("📄","用户协议与隐私说明","原创品牌，合法公开片源","setTerms")+
     '<button class="bigbtn" id="setLogout" style="width:100%;margin-top:14px">退出登录</button>';
     $("setEdit").onclick=function(){closeSheet("settingsSheet");openEditProfile();};
@@ -1954,7 +2006,7 @@ function openSettings(){
     $("setRecovery").onclick=function(){if(confirm("重新生成恢复码？旧恢复码立刻作废"))api("/api/auth/recovery-code",{method:"POST",body:{}}).then(function(d){alert("新恢复码（只显示一次，请保存）：\\n"+d.recovery_code);}).catch(function(e){toast(e.message);});};
     $("setOauth").onclick=function(){window.open("/oauth-setup","_blank");};
     $("setCache").onclick=function(){try{localStorage.removeItem("xingshi_draft");}catch(e){} toast("缓存已清理");};
-    $("setAbout").onclick=function(){alert("星视 · 福音短视频 v3.0.0\\n原创品牌 © song / 福音传递爱 · 星语\\n与星聊同账号，影视只接合法公开片源与用户上传。");};
+    $("setAbout").onclick=function(){alert("星视 · 福音短视频 v3.1.0\\n原创品牌 © song / 福音传递爱 · 星语\\n与星聊同账号，影视只接合法公开片源与用户上传。");};
     $("setTerms").onclick=function(){alert("用户协议与隐私说明：账号数据存于你的服务器数据库；不要上传侵权内容；私密作品仅自己可见；可随时退出登录、改密码、拉黑和举报。");};
     $("setLogout").onclick=function(){state.token="";state.me=null;store.del("xingshi_token");closeSheet("settingsSheet");closeSheet("profileSheet");toast("已退出");loadFeed();};
     $("settingsPanel").querySelectorAll("[data-setting]").forEach(function(el){el.onclick=function(){
