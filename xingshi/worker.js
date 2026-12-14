@@ -606,7 +606,12 @@ async function syncPublicVideos(env, force){
   const sys = await publicUserRow(env);
   const page = (Math.floor(now()/86400000) % 4) + 1;
   let added = 0;
-  await Promise.all(PUBLIC_SOURCES.map(async (src)=>{
+  // Cloudflare 免费版子请求上限：每轮同步一半分类轮换，6 小时自动补齐全部
+  const grpRow = await env.DB.prepare("SELECT value FROM xingshi_sync_state WHERE key='public_group'").first().catch(()=>null);
+  const grp = grpRow ? (parseInt(grpRow.value,10)||0) : 0;
+  const sources = PUBLIC_SOURCES.filter((_,i)=> i%2===grp%2);
+  await env.DB.prepare("INSERT INTO xingshi_sync_state(key,value) VALUES('public_group',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(grp+1)).run();
+  await Promise.all(sources.map(async (src)=>{
     try{
       const params = new URLSearchParams({ q:src.q, rows:"6", page:String(page), output:"json" });
       params.append("fl[]","identifier"); params.append("fl[]","title"); params.append("fl[]","downloads");
