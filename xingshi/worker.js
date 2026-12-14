@@ -130,13 +130,15 @@ async function ensureSchema(env){
   if(env.DB.batch) await env.DB.batch(stmts.map(q=>env.DB.prepare(q)));
   else for(const q of stmts) await env.DB.prepare(q).run();
   try{ await env.DB.prepare("ALTER TABLE xingshi_videos ADD COLUMN cover_key TEXT").run(); }catch(e){}
-  for(const col of ["visibility TEXT NOT NULL DEFAULT 'public'","location TEXT DEFAULT ''","allow_comment INTEGER NOT NULL DEFAULT 1","filter TEXT DEFAULT ''"]){
+  for(const col of ["visibility TEXT NOT NULL DEFAULT 'public'","location TEXT DEFAULT ''","allow_comment INTEGER NOT NULL DEFAULT 1","filter TEXT DEFAULT ''","source_name TEXT DEFAULT ''","source_url TEXT DEFAULT ''","source_id TEXT","category TEXT DEFAULT ''","cover_url TEXT DEFAULT ''"]){
     try{ await env.DB.prepare("ALTER TABLE xingshi_videos ADD COLUMN "+col).run(); }catch(e){}
   }
   // 手机号+恢复码：只给同库 users 加列，不改星聊原有列/数据，星聊邮箱登录不受影响
   for(const col of ["phone TEXT","recovery_hash TEXT","recovery_salt TEXT"]){
     try{ await env.DB.prepare("ALTER TABLE users ADD COLUMN "+col).run(); }catch(e){}
   }
+  try{ await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_xs_videos_source ON xingshi_videos(source_id) WHERE source_id IS NOT NULL AND source_id<>''").run(); }catch(e){}
+  try{ await env.DB.prepare("CREATE TABLE IF NOT EXISTS xingshi_sync_state (key TEXT PRIMARY KEY, value TEXT DEFAULT '')").run(); }catch(e){}
   try{ await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL AND phone<>''").run(); }catch(e){}
   schemaReady = true;
 }
@@ -542,7 +544,8 @@ async function handleMedia(request, env, key){
 function videoOut(v){
   return { id:v.id, title:v.title, caption:v.caption||"", tags:(v.tags||"").split(",").filter(Boolean),
     bible_ref:v.bible_ref||"", effect:v.effect||"", media_type:v.media_type,
-    media_url: v.media_key ? "/media/"+v.media_key : (v.external_url||null), cover_url: v.cover_key ? "/media/"+v.cover_key : null,
+    media_url: v.media_key ? "/media/"+v.media_key : (v.external_url ? "/api/proxy/video?src="+encodeURIComponent(v.external_url) : null), cover_url: v.cover_key ? "/media/"+v.cover_key : (v.cover_url||null),
+    source_name:v.source_name||'', source_url:v.source_url||'', category:v.category||'',
     external: !!v.external_url, visibility:v.visibility||'public', location:v.location||'', allow_comment:v.allow_comment==null?true:!!v.allow_comment, filter:v.filter||'', views:v.views||0, shares:v.shares||0, created_at:v.created_at,
     like_count:v.like_count||0, comment_count:v.comment_count||0, favorite_count:v.favorite_count||0,
     liked:!!v.liked, favorited:!!v.favorited, following_author:!!v.following_author,
@@ -560,7 +563,123 @@ const VIDEO_SELECT =
   " EXISTS(SELECT 1 FROM xingshi_follows fo WHERE fo.follower_id=? AND fo.followee_id=v.user_id) AS following_author" +
   " FROM xingshi_videos v JOIN users u ON u.id=v.user_id LEFT JOIN xingshi_profiles ap ON ap.user_id=v.user_id";
 
-async function handleFeed(env, user, params){
+
+// ---- 合法公开片源自动推流（国内+国外，只接公开馆藏/CC，不接盗版）----
+// 蒸馏 GitHub 开源推流架构（只学思路不复制代码）：PeerTube(AGPL-3.0) 联邦视频流、
+// Owncast(MIT) 直播推流、SRS(MIT) RTMP/HLS 媒体服务器、Loops(AGPL-3.0) 竖屏信息流、
+// hls.js(Apache-2.0)/Video.js(Apache-2.0) 播放器思路；星视原创实现公开源同步+自有域名代理播放。
+const PUBLIC_SOURCES = [
+  { category:"福音圣经", tags:"福音,圣经,公开馆藏", q:"mediatype:movies AND (title:(bible) OR title:(gospel) OR title:(jesus) OR title:(hymn) OR title:(church) OR title:(prayer)) AND licenseurl:*publicdomain*" },
+  { category:"国内影像", tags:"中国,国内,公开馆藏", q:"mediatype:movies AND (title:(china) OR title:(chinese)) AND licenseurl:*publicdomain*" },
+  { category:"美食生活", tags:"美食,生活,烹饪,公开馆藏", q:"mediatype:movies AND (title:(cooking) OR title:(food) OR title:(kitchen) OR title:(recipe)) AND licenseurl:*publicdomain*" },
+  { category:"旅行风光", tags:"旅行,风光,公开馆藏", q:"mediatype:movies AND (title:(travel) OR title:(journey) OR title:(tour)) AND licenseurl:*publicdomain*" },
+  { category:"音乐艺术", tags:"音乐,艺术,公开馆藏", q:"mediatype:movies AND (title:(music) OR title:(concert) OR title:(song)) AND licenseurl:*publicdomain*" },
+  { category:"动画卡通", tags:"动画,卡通,公开馆藏", q:"mediatype:movies AND (title:(cartoon) OR title:(animation)) AND licenseurl:*publicdomain*" },
+  { category:"经典电影", tags:"电影,经典,公开馆藏", q:"mediatype:movies AND collection:prelinger" },
+  { category:"自然动物", tags:"自然,动物,公开馆藏", q:"mediatype:movies AND (title:(nature) OR title:(ocean) OR title:(animals) OR title:(garden) OR title:(wildlife)) AND licenseurl:*publicdomain*" },
+  { category:"科技探索", tags:"科技,科学,公开馆藏", q:"mediatype:movies AND (title:(science) OR title:(technology) OR title:(invention)) AND licenseurl:*publicdomain*" },
+  { category:"太空探索", tags:"太空,NASA,公开馆藏", q:"mediatype:movies AND collection:nasa" },
+  { category:"体育健康", tags:"体育,健康,公开馆藏", q:"mediatype:movies AND (title:(sports) OR title:(health) OR title:(exercise)) AND licenseurl:*publicdomain*" },
+  { category:"节日祝福", tags:"圣诞,节日,祝福,公开馆藏", q:"mediatype:movies AND title:(christmas) AND licenseurl:*publicdomain*" }
+];
+const BAD_WORDS = /(nude|sex|porn|adult|erotic|horror|murder|killer|blood bath|bible black|franco|condor|wong kar|in the mood|chairman mao|mao zedong|propaganda)/i;
+async function publicUserRow(env){
+  let u = await env.DB.prepare("SELECT * FROM users WHERE email=?").bind("archive@public.xingshi.local").first();
+  if(u) return u;
+  const salt = randHex(16), hash = await hashPassword(randHex(24), salt);
+  const res = await env.DB.prepare("INSERT INTO users (email,pass_hash,salt,name,xingyu_no,bio,created_at) VALUES (?,?,?,?,?,?,?)")
+    .bind("archive@public.xingshi.local", hash, salt, "星视公开馆藏", "XYGONGKAI", "合法公开片源：Archive.org 公开馆藏 / NASA / Wikimedia Commons，标注来源自动更新", now()).run();
+  return env.DB.prepare("SELECT * FROM users WHERE id=?").bind(res.meta.last_row_id).first();
+}
+function pickArchiveFile(files){
+  const cands = (files||[]).filter(f=>/\.(mp4|m4v|webm)$/i.test(f.name||""))
+    .map(f=>({ name:f.name, size:parseInt(f.size,10)||0 }))
+    .filter(f=>f.size>300000 && f.size<350*1024*1024)
+    .sort((a,b)=>a.size-b.size);
+  return cands[0] || null;
+}
+async function syncPublicVideos(env, force){
+  const stateRow = await env.DB.prepare("SELECT value FROM xingshi_sync_state WHERE key='public_last'").first().catch(()=>null);
+  const last = stateRow ? parseInt(stateRow.value,10)||0 : 0;
+  const cntRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM xingshi_videos WHERE source_id IS NOT NULL AND source_id<>''").first();
+  if(!force && cntRow && cntRow.n>=12 && now()-last < 6*3600*1000) return { added:0, total:cntRow.n, skipped:true };
+  const sys = await publicUserRow(env);
+  const page = (Math.floor(now()/86400000) % 4) + 1;
+  let added = 0;
+  await Promise.all(PUBLIC_SOURCES.map(async (src)=>{
+    try{
+      const params = new URLSearchParams({ q:src.q, rows:"6", page:String(page), output:"json" });
+      params.append("fl[]","identifier"); params.append("fl[]","title"); params.append("fl[]","downloads");
+      params.append("sort[]","downloads desc");
+      const r = await fetch("https://archive.org/advancedsearch.php?"+params.toString(), { headers:{ "user-agent":"Xingshi/3.2 (szxfuyin.com)" } });
+      if(!r.ok) return;
+      const data = await r.json();
+      const docs = (data.response && data.response.docs) || [];
+      const metas = await Promise.all(docs.map(async doc=>{
+        try{ const mr = await fetch("https://archive.org/metadata/"+encodeURIComponent(doc.identifier||""), { headers:{ "user-agent":"Xingshi/3.2 (szxfuyin.com)" } });
+          return mr.ok ? await mr.json() : null; }catch(e){ return null; } }));
+      for(let di=0; di<docs.length; di++){
+        const doc = docs[di];
+        if(added>=48) break;
+        const ident = String(doc.identifier||""), title = String(doc.title||ident).slice(0,120);
+        if(!ident || BAD_WORDS.test(ident+" "+title)) continue;
+        const sid = "archive:"+ident;
+        const exist = await env.DB.prepare("SELECT id FROM xingshi_videos WHERE source_id=?").bind(sid).first();
+        if(exist) continue;
+        const meta = metas[di];
+        if(!meta) continue;
+        const lic = String((meta.metadata&&meta.metadata.licenseurl)||"");
+        if(src.category!=="太空探索" && !/publicdomain|creativecommons\.org\/(licenses\/(by|by-sa|zero)|publicdomain)/i.test(lic)) continue;
+        const file = pickArchiveFile(meta.files);
+        if(!file) continue;
+        const url = "https://archive.org/download/"+encodeURIComponent(ident)+"/"+file.name.split("/").map(encodeURIComponent).join("/");
+        await env.DB.prepare("INSERT OR IGNORE INTO xingshi_videos (user_id,title,caption,tags,bible_ref,effect,media_type,external_url,created_at,visibility,location,allow_comment,source_name,source_url,source_id,category,cover_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(sys.id, title, "合法公开片源 · "+src.category+" · 来源 Archive.org 公开馆藏", src.tags, src.category==="福音圣经"?"公开馆藏福音影片":"", "", "video", url, now(), "public", src.category==="国内影像"?"中国":"", 1,
+            "Archive.org 公开馆藏", "https://archive.org/details/"+encodeURIComponent(ident), sid, src.category,
+            "https://archive.org/services/img/"+encodeURIComponent(ident)).run();
+        added++;
+      }
+    }catch(e){}
+  }));
+  // Wikimedia Commons（CC 授权，含国内风光）
+  for(const wq of [{category:"国内风光",tags:"中国,风光,CC授权",q:"filetype:video Beijing OR Shanghai OR Great Wall OR China landscape", must:/(china|beijing|shanghai|great wall|hong kong|guangzhou|shenzhen|hangzhou|chengdu|xian|中国|北京|上海|长城)/i},
+                   {category:"自然动物",tags:"自然,CC授权",q:"filetype:video nature"},
+                   {category:"旅行风光",tags:"旅行,风光,CC授权",q:"filetype:video travel landscape"},
+                   {category:"美食生活",tags:"美食,CC授权",q:"filetype:video cooking food"},
+                   {category:"音乐艺术",tags:"音乐,CC授权",q:"filetype:video music concert"}]){
+    if(added>=56) break;
+    try{
+      const params = new URLSearchParams({ action:"query", format:"json", generator:"search",
+        gsrsearch:wq.q, gsrnamespace:"6", gsrlimit:"10", prop:"imageinfo", iiprop:"url|size|mime|extmetadata" });
+      const r = await fetch("https://commons.wikimedia.org/w/api.php?"+params.toString(), { headers:{ "user-agent":"Xingshi/3.2 (szxfuyin.com)" } });
+      if(!r.ok) continue;
+      const data = await r.json();
+      const pages = Object.values((data.query&&data.query.pages)||{});
+      for(const pg of pages){
+        if(added>=56) break;
+        const ii = (pg.imageinfo||[])[0]; if(!ii) continue;
+        const lic = String(((ii.extmetadata||{}).LicenseShortName||{}).value||"");
+        if(!/^(CC0|CC BY|Public domain)/i.test(lic)) continue;
+        if(!/video\/(mp4|webm)/.test(ii.mime||"") || !ii.size || ii.size>90*1024*1024 || ii.size<300000) continue;
+        const sid = "commons:"+pg.pageid;
+        const exist = await env.DB.prepare("SELECT id FROM xingshi_videos WHERE source_id=?").bind(sid).first();
+        if(exist) continue;
+        const title = String(pg.title||"").replace(/^File:/,"").replace(/\.[a-z0-9]+$/i,"").slice(0,120);
+        if(BAD_WORDS.test(title)) continue;
+        if(wq.must && !wq.must.test(title)) continue;
+        await env.DB.prepare("INSERT OR IGNORE INTO xingshi_videos (user_id,title,caption,tags,media_type,external_url,created_at,visibility,allow_comment,source_name,source_url,source_id,category,cover_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(sys.id, title, "合法公开片源 · "+wq.category+" · 来源 Wikimedia Commons（"+lic+"）", wq.tags, "video", ii.url, now(), "public", 1,
+            "Wikimedia Commons · "+lic, ii.descriptionurl||"", sid, wq.category, "").run();
+        added++;
+      }
+    }catch(e){}
+  }
+  await env.DB.prepare("INSERT INTO xingshi_sync_state(key,value) VALUES('public_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(now())).run();
+  const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM xingshi_videos WHERE source_id IS NOT NULL AND source_id<>''").first();
+  return { added, total: total?total.n:0 };
+}
+
+async function handleFeed(env, user, params, ctx){
   const tab = params.get("tab")||"foryou", q = (params.get("q")||"").trim(), tag = (params.get("tag")||"").trim();
   const limit = Math.min(30, Math.max(1, parseInt(params.get("limit"),10)||10));
   const uid = user ? user.id : 0;
@@ -572,8 +691,8 @@ async function handleFeed(env, user, params){
   if(tab === "city"){
     if(!user) return err("登录后才能看同城", 401);
     const me = await env.DB.prepare("SELECT city FROM xingshi_profiles WHERE user_id=?").bind(uid).first();
-    if(!me || !me.city) return err("先到「我」里设置你的城市，就能看同城视频");
-    where += " AND ap.city=?"; binds.push(me.city);
+    if(me && me.city){ where += " AND ap.city=?"; binds.push(me.city); }
+    else { where += " AND 1=0"; } // 没设城市：同城先推合法公开片源，设城市后优先同城
   }
   if(q){ where += " AND (v.title LIKE ? OR v.caption LIKE ? OR v.tags LIKE ? OR u.name LIKE ?)"; const like="%"+q+"%"; binds.push(like,like,like,like); }
   if(tag){ where += " AND v.tags LIKE ?"; binds.push("%"+tag+"%"); }
@@ -582,8 +701,25 @@ async function handleFeed(env, user, params){
     : " ORDER BY (like_count*3 + comment_count*2 + favorite_count*2 + v.shares*4 + v.views*0.05 - (CAST(? AS INTEGER)-v.created_at)/3600000.0*0.5) DESC, v.id DESC";
   if(tab !== "following" && tab !== "city") binds.push(now());
   binds.push(limit);
-  const rows = await env.DB.prepare(VIDEO_SELECT + where + order + " LIMIT ?").bind(...binds).all();
-  return json({ ok:true, tab, videos:(rows.results||[]).map(videoOut) });
+  let rows = await env.DB.prepare(VIDEO_SELECT + where + order + " LIMIT ?").bind(...binds).all();
+  let videos = rows.results||[];
+  // 公开片源自动更新：流为空先同步再查；不为空后台刷新（6 小时一次）
+  if(!q && !tag){
+    if(videos.length===0){ try{ await syncPublicVideos(env,false); }catch(e){}
+      rows = await env.DB.prepare(VIDEO_SELECT + where + order + " LIMIT ?").bind(...binds).all();
+      videos = rows.results||[];
+    } else if(ctx && ctx.waitUntil){ ctx.waitUntil(syncPublicVideos(env,false).catch(()=>{})); }
+  }
+  // 同城/关注没内容时用合法公开片源补流，保证有视频可看（标注来源分类）
+  let supplemented = false;
+  if((tab==="city"||tab==="following") && videos.length<limit && !q && !tag){
+    const have = new Set(videos.map(v=>v.id));
+    const extra = await env.DB.prepare(VIDEO_SELECT +
+      " WHERE COALESCE(v.visibility,'public')='public' AND v.source_id IS NOT NULL AND v.source_id<>'' ORDER BY v.id DESC LIMIT ?")
+      .bind(uid,uid,uid,limit).all();
+    for(const v of (extra.results||[])){ if(videos.length>=limit) break; if(!have.has(v.id)){ videos.push(v); supplemented=true; } }
+  }
+  return json({ ok:true, tab, supplemented, videos:videos.map(videoOut) });
 }
 
 async function handlePublish(request, env, user){
@@ -786,8 +922,30 @@ async function handleLiveMessages(env, roomId){
       author:{ id:m.user_id, name:m.author_name, name_style:m.author_style||"rainbow" } })) });
 }
 
+
+// 公开片源播放代理：走星视自有域名转发，国内国外都能点开播放（只放行合法公开源域名）
+async function handleProxyVideo(request, url){
+  const src = url.searchParams.get("src")||"";
+  let target;
+  try{ target = new URL(src); }catch(e){ return err("播放地址不对"); }
+  const okHost = /(^|\.)archive\.org$/.test(target.hostname) || target.hostname==="upload.wikimedia.org";
+  if(target.protocol!=="https:" || !okHost) return err("只代理合法公开片源（Archive.org / Wikimedia Commons）",403);
+  const headers = { "user-agent":"Xingshi/3.2 (szxfuyin.com)" };
+  const range = request.headers.get("range");
+  if(range) headers["range"] = range;
+  const upstream = await fetch(target.toString(), { headers, redirect:"follow" });
+  const out = new Headers();
+  for(const h of ["content-type","content-length","content-range","accept-ranges","last-modified","etag"]){
+    const v = upstream.headers.get(h); if(v) out.set(h,v);
+  }
+  if(!out.get("content-type")) out.set("content-type","video/mp4");
+  out.set("cache-control","public, max-age=86400");
+  out.set("access-control-allow-origin","*");
+  return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
 export default {
-  async fetch(request, env){
+  async fetch(request, env, ctx){
     const url = new URL(request.url), path = url.pathname;
     try{
       if(path === "/" || path === "/index.html")
@@ -795,8 +953,9 @@ export default {
       if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
       await ensureSchema(env);
       if(path === "/api/health")
-        return json({ ok:true, app:"星视", version:"3.1.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password","settings","edit-profile","private-works","dm","search-topics","publish-trim","report-block"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+        return json({ ok:true, app:"星视", version:"3.2.0", features:["foryou","following","city","live","friends","messages","share-platforms","cover","oauth-login","email-login","phone-login","password-recovery","change-password","settings","edit-profile","private-works","dm","search-topics","publish-trim","report-block","public-feed","archive-org","wikimedia-commons","auto-refresh"], db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
       if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
+      if(path === "/api/proxy/video" && request.method === "GET") return handleProxyVideo(request, url);
       if(path === "/oauth-setup") return oauthSetupPage(request, env);
       if(path === "/api/auth/oauth/providers") return json({ ok:true, providers:Object.keys(OAUTH_PROVIDERS).map(k=>({ key:k, label:OAUTH_PROVIDERS[k].label, icon:OAUTH_PROVIDERS[k].icon, enabled:!!oauthCreds(env,k) })) });
       { const om = /^\/api\/auth\/oauth\/([a-z]+)(\/callback)?$/.exec(path);
@@ -812,7 +971,11 @@ export default {
       if((path === "/api/auth/forgot" || path === "/api/forgot") && request.method === "POST") return handleForgot(request, env);
       if((path === "/api/auth/reset" || path === "/api/reset") && request.method === "POST") return handleReset(request, env);
       const user = await authUser(request, env);
-      if(path === "/api/feed" && request.method === "GET") return handleFeed(env, user, url.searchParams);
+      if(path === "/api/feed" && request.method === "GET") return handleFeed(env, user, url.searchParams, ctx);
+      if(path === "/api/feed/refresh" && request.method === "POST"){ const r = await syncPublicVideos(env, true); return json({ ok:true, ...r, note:"合法公开片源已更新：Archive.org/NASA/Wikimedia Commons" }); }
+      if(path === "/api/feed/categories" && request.method === "GET"){
+        const rows = await env.DB.prepare("SELECT category, COUNT(*) AS n FROM xingshi_videos WHERE category<>'' AND COALESCE(visibility,'public')='public' GROUP BY category ORDER BY n DESC").all();
+        return json({ ok:true, categories:(rows.results||[]) }); }
       if(path === "/api/users/search" && request.method === "GET") return handleSearchUsers(env, (url.searchParams.get("q")||"").trim());
       let m;
       if((m = /^\/api\/users\/(\d+)$/.exec(path)) && request.method === "GET") return handleProfile(env, user, parseInt(m[1],10));
@@ -1321,6 +1484,7 @@ function slideHtml(v){
       (v.caption ? '<div class="cap">'+esc(v.caption)+'</div>' : "") +
       ((v.location||v.author.city) ? '<div class="cap">📍 '+esc(v.location||v.author.city)+'</div>' : "") +
       (v.bible_ref ? '<div class="bible">📖 '+esc(v.bible_ref)+'</div>' : "") +
+      (v.source_name ? '<div class="cap">🌐 '+esc(v.category||"公开片源")+' · 来源 '+esc(v.source_name)+'</div>' : "") +
       (tags ? '<div class="tags">'+tags+'</div>' : "") +
     '</div></section>';
 }
@@ -1329,7 +1493,7 @@ function renderFeed(){
   var feed = $("feed");
   if(!state.videos.length){
     feed.innerHTML = '<div class="empty"><h2>星视 · 福音短视频</h2>' +
-      '<p>'+(state.tab==="following" ? "你关注的人还没发视频。去推荐里关注作者，或自己发第一条。" : "这里还没有视频——没有假数据充数。发第一条福音短视频，让星视亮起来。")+'</p>' +
+      '<p>'+(state.tab==="following" ? "你关注的人还没发视频。去推荐里关注作者，或自己发第一条。" : "公开片源正在自动更新，稍等刷新；也可以发第一条福音短视频。")+'</p>' +
       '<button class="bigbtn" onclick="openPublish()">＋ 发布第一条</button></div>';
     return;
   }
@@ -1996,7 +2160,7 @@ function openSettings(){
     toggleRow("自动播放","滑到视频自动播放","autoplay",st.autoplay==="0"?"0":"1")+
     toggleRow("省流量模式","降低预加载","data_saver",st.data_saver)+
     setRow("🧹","清理缓存","清理本机草稿和临时数据","setCache")+
-    setRow("ℹ️","关于星视","版本 3.1.0 · © song / 福音传递爱 · 星语","setAbout")+
+    setRow("ℹ️","关于星视","版本 3.2.0 · © song / 福音传递爱 · 星语","setAbout")+
     setRow("📄","用户协议与隐私说明","原创品牌，合法公开片源","setTerms")+
     '<button class="bigbtn" id="setLogout" style="width:100%;margin-top:14px">退出登录</button>';
     $("setEdit").onclick=function(){closeSheet("settingsSheet");openEditProfile();};
@@ -2006,7 +2170,7 @@ function openSettings(){
     $("setRecovery").onclick=function(){if(confirm("重新生成恢复码？旧恢复码立刻作废"))api("/api/auth/recovery-code",{method:"POST",body:{}}).then(function(d){alert("新恢复码（只显示一次，请保存）：\\n"+d.recovery_code);}).catch(function(e){toast(e.message);});};
     $("setOauth").onclick=function(){window.open("/oauth-setup","_blank");};
     $("setCache").onclick=function(){try{localStorage.removeItem("xingshi_draft");}catch(e){} toast("缓存已清理");};
-    $("setAbout").onclick=function(){alert("星视 · 福音短视频 v3.1.0\\n原创品牌 © song / 福音传递爱 · 星语\\n与星聊同账号，影视只接合法公开片源与用户上传。");};
+    $("setAbout").onclick=function(){alert("星视 · 福音短视频 v3.2.0\\n原创品牌 © song / 福音传递爱 · 星语\\n与星聊同账号，影视只接合法公开片源与用户上传。");};
     $("setTerms").onclick=function(){alert("用户协议与隐私说明：账号数据存于你的服务器数据库；不要上传侵权内容；私密作品仅自己可见；可随时退出登录、改密码、拉黑和举报。");};
     $("setLogout").onclick=function(){state.token="";state.me=null;store.del("xingshi_token");closeSheet("settingsSheet");closeSheet("profileSheet");toast("已退出");loadFeed();};
     $("settingsPanel").querySelectorAll("[data-setting]").forEach(function(el){el.onclick=function(){
