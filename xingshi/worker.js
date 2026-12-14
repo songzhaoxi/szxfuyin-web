@@ -127,11 +127,14 @@ const OAUTH_PROVIDERS = {
   wechat:   { label:"微信", icon:"💬", idEnv:["WECHAT_APP_ID","WECHAT_CLIENT_ID"], secretEnv:["WECHAT_APP_SECRET","WECHAT_CLIENT_SECRET"], apply:"https://open.weixin.qq.com", note:"微信开放平台网站应用，需企业资质审核" },
   douyin:   { label:"抖音", icon:"🎵", idEnv:["DOUYIN_CLIENT_KEY","DOUYIN_CLIENT_ID"], secretEnv:["DOUYIN_CLIENT_SECRET"], apply:"https://developer.open-douyin.com", note:"抖音开放平台网站应用，需资质审核" },
   qq:       { label:"QQ", icon:"🐧", idEnv:["QQ_APP_ID","QQ_CLIENT_ID"], secretEnv:["QQ_APP_KEY","QQ_CLIENT_SECRET"], apply:"https://connect.qq.com", note:"QQ 互联创建网站应用" },
-  weibo:    { label:"微博", icon:"👁", idEnv:["WEIBO_APP_KEY","WEIBO_CLIENT_ID"], secretEnv:["WEIBO_APP_SECRET","WEIBO_CLIENT_SECRET"], apply:"https://open.weibo.com", note:"微博开放平台创建网站应用" }
+  weibo:    { label:"微博", icon:"👁", idEnv:["WEIBO_APP_KEY","WEIBO_CLIENT_ID"], secretEnv:["WEIBO_APP_SECRET","WEIBO_CLIENT_SECRET"], apply:"https://open.weibo.com", note:"微博开放平台创建网站应用" },
+  xiaohongshu:{ label:"小红书", icon:"📕", idEnv:["XIAOHONGSHU_CLIENT_ID"], secretEnv:["XIAOHONGSHU_CLIENT_SECRET"], apply:"https://open.xiaohongshu.com", note:"小红书开放平台目前以小程序/商家应用为主，未公开网站账号 OAuth 登录接口；需向平台申请开通后才能真登录，现在不假登录。分享可复制链接去小红书粘贴发布。", noPublicOAuth:true },
+  xigua:    { label:"西瓜视频", icon:"🍉", idEnv:["XIGUA_CLIENT_ID"], secretEnv:["XIGUA_CLIENT_SECRET"], apply:"https://developer.open-douyin.com", note:"西瓜视频是字节跳动旗下，账号与抖音/今日头条互通，没有独立网站 OAuth 登录；开通抖音登录后可用抖音账号登录星视。分享可复制链接去西瓜粘贴。", noPublicOAuth:true }
 };
 function oauthCreds(env, key){
   const c = OAUTH_PROVIDERS[key]; if(!c) return null;
   const id = c.idEnv.map(k=>env[k]).find(Boolean), secret = c.secretEnv.map(k=>env[k]).find(Boolean);
+  if(c.noPublicOAuth) return null;
   return (id && secret) ? { id, secret } : null;
 }
 function oauthRedirectUri(request, key){ return new URL(request.url).origin + "/api/auth/oauth/" + key + "/callback"; }
@@ -839,6 +842,8 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
     <button data-platform="wechat"><span>💬</span>微信</button>
     <button data-platform="douyin"><span>🎵</span>抖音</button>
     <button data-platform="kuaishou"><span>⚡</span>快手</button>
+    <button data-platform="xiaohongshu"><span>📕</span>小红书</button>
+    <button data-platform="xigua"><span>🍉</span>西瓜视频</button>
     <button data-platform="weibo"><span>👁</span>微博</button>
     <button data-platform="bilibili"><span>📺</span>B站</button>
     <button data-platform="youtube"><span>▶️</span>YouTube</button>
@@ -853,7 +858,7 @@ body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Micr
     <button id="shareSystem"><span>↗</span>系统分享</button>
     <button id="shareFriends"><span>👥</span>星视朋友</button>
   </div><p class="hint" id="shareHint"></p>
-  <p class="hint">微信/抖音/快手/B站/Instagram 没有网页一键分享：点它们会自动复制链接并打开对应平台，粘贴发送即可。微博/X/Facebook/QQ/WhatsApp/Telegram 直接打开分享页。</p>
+  <p class="hint">微信/抖音/快手/小红书/西瓜视频/B站/Instagram 没有网页一键分享：点它们会自动复制链接并打开对应平台，粘贴发送即可。微博/X/Facebook/QQ/WhatsApp/Telegram 直接打开分享页。</p>
 </div></div>
 <div class="sheet" id="liveSheet"><div class="panel" id="livePanel"></div></div>
 <div class="sheet" id="profileSheet"><div class="panel" id="profilePanel"></div></div>
@@ -1249,6 +1254,8 @@ var PLATFORMS = {
   wechat:    { name:"微信",      open:"https://weixin.qq.com/", copyFirst:true },
   douyin:    { name:"抖音",      open:"https://www.douyin.com/", copyFirst:true },
   kuaishou:  { name:"快手",      open:"https://www.kuaishou.com/", copyFirst:true },
+  xiaohongshu:{ name:"小红书",   open:"https://www.xiaohongshu.com/", copyFirst:true },
+  xigua:     { name:"西瓜视频",  open:"https://www.ixigua.com/", copyFirst:true },
   bilibili:  { name:"B站",       open:"https://www.bilibili.com/", copyFirst:true },
   instagram: { name:"Instagram", open:"https://www.instagram.com/", copyFirst:true },
   youtube:   { name:"YouTube",   open:"https://www.youtube.com/upload", copyFirst:true },

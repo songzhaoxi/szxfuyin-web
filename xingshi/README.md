@@ -70,3 +70,4 @@ FACEBOOK_CLIENT_ID/SECRET、WECHAT_APP_ID/SECRET、DOUYIN_CLIENT_KEY/DOUYIN_CLIE
 QQ_APP_ID/QQ_APP_KEY、WEIBO_APP_KEY/WEIBO_APP_SECRET。
 未配置的平台显示「待开通」不假登录；开通说明页 https://xingshi.szxfuyin.com/oauth-setup 。
 配置后授权登录自动建号/绑号，与星聊同账号 D1。微信/抖音需企业资质审核，Google/GitHub 免费较快。
+小红书/西瓜视频：分享面板已加（复制链接去平台粘贴，无网页一键分享）；登录入口已加但诚实标注——小红书未公开网站 OAuth、西瓜无独立 OAuth（账号与抖音互通，开通抖音登录即可），不假登录。
