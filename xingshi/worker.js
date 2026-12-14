@@ -1,0 +1,771 @@
+// 《星视》福音短视频 v1.0 — 原创代码 © song / 福音传递爱 · 星语
+// 架构蒸馏（只参考思路，不复制代码/品牌/素材）：
+//  - Loops (joinloops/loops-server, AGPL-3.0)：竖屏上下滑、推荐/关注双流、话题、评论点赞分享
+//  - PeerTube (Chocobozzz/PeerTube, AGPL-3.0)：频道/视频数据模型、媒体分片与 Range 播放思路
+// 两者均为 AGPL，本产品为原创实现，不含其代码。
+// 部署形态：一个 Cloudflare Worker（前端+API）+ D1。绑定星聊同一个 D1 即与星聊同账号体系；
+// 媒体切 ≤900KB 分片存 media_chunks（免费方案，不用 R2、不绑卡），播放支持 Range。
+
+const PART_SIZE = 900 * 1024;
+const MAX_FILE = 200 * 1024 * 1024;
+const EFFECTS = ["天使之翼","白鸽橄榄","伯利恒之星","圣灵火焰","彩虹之约","挪亚方舟","生命河","金色号角","橄榄枝环","新耶路撒冷","晨星之光","恩典雨露"];
+const MIME_OK = ["video/mp4","video/webm","video/quicktime","image/jpeg","image/png","image/webp","image/gif"];
+
+function now(){ return Date.now(); }
+function json(obj, status){ return new Response(JSON.stringify(obj), { status: status||200, headers:{ "content-type":"application/json; charset=utf-8", "cache-control":"no-store" } }); }
+function err(msg, status){ return json({ ok:false, error:msg }, status||400); }
+function hex(buf){ return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join(""); }
+function unhex(s){ const a=new Uint8Array(s.length/2); for(let i=0;i<a.length;i++) a[i]=parseInt(s.substr(i*2,2),16); return a; }
+function randHex(n){ const a=new Uint8Array(n); crypto.getRandomValues(a); return hex(a.buffer); }
+async function hashPassword(password, saltHex){
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name:"PBKDF2", salt:unhex(saltHex), iterations:100000, hash:"SHA-256" }, key, 256);
+  return hex(bits);
+}
+function levelOf(xp){ return Math.floor(Math.sqrt((xp||0)/100)) + 1; }
+function medalsOf(xp){ const m=[]; if(xp>=100)m.push("初信之光"); if(xp>=500)m.push("传道新星"); if(xp>=2000)m.push("福音使者"); if(xp>=5000)m.push("星语守护"); return m; }
+function publicUser(u){
+  if(!u) return null;
+  return { id:u.id, name:u.name, xingyu_no:u.xingyu_no, bio:u.bio||"", bubble:u.bubble||"star",
+    name_style:u.name_style||"rainbow", xp:u.xp||0, level:levelOf(u.xp||0), medals:medalsOf(u.xp||0),
+    avatar_url: u.avatar_key ? "/media/"+u.avatar_key : null };
+}
+
+let schemaReady = false;
+async function ensureSchema(env){
+  if(schemaReady) return;
+  const stmts = [
+    // 与星聊同表同列：绑定同一个 D1 时账号互通；独立部署时自动建表
+    "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL, salt TEXT NOT NULL, name TEXT NOT NULL, xingyu_no TEXT NOT NULL UNIQUE, avatar_key TEXT, bio TEXT DEFAULT '', bubble TEXT DEFAULT 'star', name_style TEXT DEFAULT 'rainbow', xp INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS media_files (media_key TEXT PRIMARY KEY, user_id INTEGER NOT NULL, filename TEXT, mime TEXT, total_size INTEGER NOT NULL DEFAULT 0, part_size INTEGER NOT NULL, parts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'uploading', created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS media_chunks (media_key TEXT NOT NULL, part_number INTEGER NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (media_key, part_number))",
+    "CREATE TABLE IF NOT EXISTS xingshi_videos (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', caption TEXT DEFAULT '', tags TEXT DEFAULT '', bible_ref TEXT DEFAULT '', effect TEXT DEFAULT '', media_key TEXT, media_type TEXT NOT NULL DEFAULT 'video', media_mime TEXT, external_url TEXT, views INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_xs_videos_time ON xingshi_videos(id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_xs_videos_user ON xingshi_videos(user_id, id DESC)",
+    "CREATE TABLE IF NOT EXISTS xingshi_likes (video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (video_id, user_id))",
+    "CREATE TABLE IF NOT EXISTS xingshi_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_xs_comments ON xingshi_comments(video_id, id)",
+    "CREATE TABLE IF NOT EXISTS xingshi_follows (follower_id INTEGER NOT NULL, followee_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (follower_id, followee_id))",
+    "CREATE TABLE IF NOT EXISTS xingshi_favorites (video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (video_id, user_id))"
+  ];
+  for(const s of stmts) await env.DB.prepare(s).run();
+  schemaReady = true;
+}
+
+async function authUser(request, env){
+  const h = request.headers.get("authorization") || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : "";
+  if(!token) return null;
+  const row = await env.DB.prepare(
+    "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?").bind(token, now()).first();
+  return row || null;
+}
+async function bodyJson(request){ try{ return await request.json(); }catch(e){ return {}; } }
+
+async function handleRegister(request, env){
+  const b = await bodyJson(request);
+  const email = String(b.email||"").trim().toLowerCase(), password = String(b.password||""), name = String(b.name||"").trim().slice(0,40);
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err("邮箱格式不对");
+  if(password.length < 6) return err("密码至少 6 位");
+  if(!name) return err("请填昵称");
+  const exist = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first();
+  if(exist) return err("这个邮箱已注册，请直接登录（与星聊同账号）");
+  const salt = randHex(16), hash = await hashPassword(password, salt);
+  let xingyuNo = "", tries = 0;
+  while(tries++ < 10){
+    xingyuNo = "XY" + Math.floor(100000 + Math.random()*900000);
+    const dup = await env.DB.prepare("SELECT id FROM users WHERE xingyu_no=?").bind(xingyuNo).first();
+    if(!dup) break;
+  }
+  const res = await env.DB.prepare(
+    "INSERT INTO users (email,pass_hash,salt,name,xingyu_no,created_at) VALUES (?,?,?,?,?,?)")
+    .bind(email, hash, salt, name, xingyuNo, now()).run();
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(res.meta.last_row_id).first();
+  return json({ ok:true, token: await newSession(env, user.id), user: publicUser(user) });
+}
+async function newSession(env, userId){
+  const token = randHex(32);
+  await env.DB.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)")
+    .bind(token, userId, now() + 30*24*3600*1000).run();
+  return token;
+}
+async function handleLogin(request, env){
+  const b = await bodyJson(request);
+  const email = String(b.email||"").trim().toLowerCase(), password = String(b.password||"");
+  const user = await env.DB.prepare("SELECT * FROM users WHERE email=?").bind(email).first();
+  if(!user) return err("账号不存在，请先注册", 401);
+  const hash = await hashPassword(password, user.salt);
+  if(hash !== user.pass_hash) return err("密码不对", 401);
+  return json({ ok:true, token: await newSession(env, user.id), user: publicUser(user) });
+}
+
+// ---- 分片上传（与星聊 media_files/media_chunks 同表） ----
+async function handleUploadInit(request, env, user){
+  const b = await bodyJson(request);
+  const size = parseInt(b.size,10)||0, mime = String(b.mime||"").slice(0,100);
+  if(size <= 0) return err("文件为空");
+  if(size > MAX_FILE) return err("单文件上限 200MB，长视频请先压缩再发");
+  if(MIME_OK.indexOf(mime) < 0) return err("只支持 MP4/WebM/MOV 视频和 JPG/PNG/WebP/GIF 图片");
+  const key = "xs_" + user.id + "_" + randHex(12);
+  const parts = Math.ceil(size / PART_SIZE);
+  await env.DB.prepare("INSERT INTO media_files (media_key,user_id,filename,mime,total_size,part_size,parts,status,created_at) VALUES (?,?,?,?,?,?,?,'uploading',?)")
+    .bind(key, user.id, String(b.filename||"").slice(0,200), mime, size, PART_SIZE, parts, now()).run();
+  return json({ ok:true, upload_id:key, media_key:key, part_size:PART_SIZE, parts });
+}
+async function handleUploadPart(request, env, user, key, partNo){
+  const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND user_id=? AND status='uploading'").bind(key, user.id).first();
+  if(!f) return err("上传会话不存在或已完成", 404);
+  if(partNo < 1 || partNo > f.parts) return err("分片序号不对");
+  const buf = new Uint8Array(await request.arrayBuffer());
+  if(buf.length === 0 || buf.length > PART_SIZE) return err("分片大小不对");
+  await env.DB.prepare("INSERT OR REPLACE INTO media_chunks (media_key,part_number,data,size) VALUES (?,?,?,?)")
+    .bind(key, partNo, buf, buf.length).run();
+  return json({ ok:true, part:partNo });
+}
+async function handleUploadComplete(env, user, key){
+  const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND user_id=?").bind(key, user.id).first();
+  if(!f) return err("上传会话不存在", 404);
+  if(f.status === "done") return json({ ok:true, media_key:key, media_url:"/media/"+key });
+  const c = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size),0) AS total FROM media_chunks WHERE media_key=?").bind(key).first();
+  if(c.n !== f.parts || c.total !== f.total_size) return err("分片还没传完（"+c.n+"/"+f.parts+"），请重试");
+  await env.DB.prepare("UPDATE media_files SET status='done' WHERE media_key=?").bind(key).run();
+  return json({ ok:true, media_key:key, media_url:"/media/"+key });
+}
+async function handleMedia(request, env, key){
+  const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND status='done'").bind(key).first();
+  if(!f) return err("媒体不存在", 404);
+  const total = f.total_size, partSize = f.part_size;
+  let start = 0, end = total - 1, status = 200;
+  const range = request.headers.get("range") || "";
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+  if(m && (m[1] || m[2])){
+    if(m[1]) start = parseInt(m[1],10);
+    if(m[2]) end = Math.min(parseInt(m[2],10), total-1);
+    if(!m[1] && m[2]){ start = Math.max(0, total - parseInt(m[2],10)); end = total-1; }
+    if(start > end || start >= total) return new Response(null, { status:416, headers:{ "content-range":"bytes */"+total } });
+    status = 206;
+  }
+  const firstPart = Math.floor(start/partSize)+1, lastPart = Math.floor(end/partSize)+1;
+  let part = firstPart;
+  const stream = new ReadableStream({
+    async pull(controller){
+      if(part > lastPart){ controller.close(); return; }
+      const row = await env.DB.prepare("SELECT data FROM media_chunks WHERE media_key=? AND part_number=?").bind(key, part).first();
+      if(!row){ controller.error(new Error("chunk missing")); return; }
+      let data = row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data);
+      const partStart = (part-1)*partSize;
+      const s = Math.max(0, start - partStart), e = Math.min(data.length, end - partStart + 1);
+      controller.enqueue(data.slice(s, e));
+      part++;
+    }
+  });
+  const headers = { "content-type": f.mime||"application/octet-stream", "accept-ranges":"bytes",
+    "content-length": String(end-start+1), "cache-control":"public, max-age=86400" };
+  if(status === 206) headers["content-range"] = "bytes "+start+"-"+end+"/"+total;
+  return new Response(stream, { status, headers });
+}
+
+// ---- 视频 ----
+function videoOut(v){
+  return { id:v.id, title:v.title, caption:v.caption||"", tags:(v.tags||"").split(",").filter(Boolean),
+    bible_ref:v.bible_ref||"", effect:v.effect||"", media_type:v.media_type,
+    media_url: v.media_key ? "/media/"+v.media_key : (v.external_url||null),
+    external: !!v.external_url, views:v.views||0, shares:v.shares||0, created_at:v.created_at,
+    like_count:v.like_count||0, comment_count:v.comment_count||0, favorite_count:v.favorite_count||0,
+    liked:!!v.liked, favorited:!!v.favorited, following_author:!!v.following_author,
+    author:{ id:v.author_id, name:v.author_name, xingyu_no:v.author_no, name_style:v.author_style||"rainbow",
+      level:levelOf(v.author_xp||0), medals:medalsOf(v.author_xp||0),
+      avatar_url: v.author_avatar ? "/media/"+v.author_avatar : null } };
+}
+const VIDEO_SELECT =
+  "SELECT v.*, u.id AS author_id, u.name AS author_name, u.xingyu_no AS author_no, u.name_style AS author_style, u.xp AS author_xp, u.avatar_key AS author_avatar," +
+  " (SELECT COUNT(*) FROM xingshi_likes l WHERE l.video_id=v.id) AS like_count," +
+  " (SELECT COUNT(*) FROM xingshi_comments c WHERE c.video_id=v.id) AS comment_count," +
+  " (SELECT COUNT(*) FROM xingshi_favorites fv WHERE fv.video_id=v.id) AS favorite_count," +
+  " EXISTS(SELECT 1 FROM xingshi_likes l2 WHERE l2.video_id=v.id AND l2.user_id=?) AS liked," +
+  " EXISTS(SELECT 1 FROM xingshi_favorites fv2 WHERE fv2.video_id=v.id AND fv2.user_id=?) AS favorited," +
+  " EXISTS(SELECT 1 FROM xingshi_follows fo WHERE fo.follower_id=? AND fo.followee_id=v.user_id) AS following_author" +
+  " FROM xingshi_videos v JOIN users u ON u.id=v.user_id";
+
+async function handleFeed(env, user, params){
+  const tab = params.get("tab")||"foryou", q = (params.get("q")||"").trim(), tag = (params.get("tag")||"").trim();
+  const limit = Math.min(30, Math.max(1, parseInt(params.get("limit"),10)||10));
+  const uid = user ? user.id : 0;
+  let where = " WHERE 1=1", binds = [uid, uid, uid];
+  if(tab === "following"){
+    if(!user) return err("登录后才能看关注流", 401);
+    where += " AND v.user_id IN (SELECT followee_id FROM xingshi_follows WHERE follower_id=?)"; binds.push(uid);
+  }
+  if(q){ where += " AND (v.title LIKE ? OR v.caption LIKE ? OR v.tags LIKE ? OR u.name LIKE ?)"; const like="%"+q+"%"; binds.push(like,like,like,like); }
+  if(tag){ where += " AND v.tags LIKE ?"; binds.push("%"+tag+"%"); }
+  // 推荐排序：互动加权 + 新鲜度（蒸馏 Loops For You 思路，原创权重）
+  const order = tab === "following" ? " ORDER BY v.id DESC"
+    : " ORDER BY (like_count*3 + comment_count*2 + favorite_count*2 + v.shares*4 + v.views*0.05 - (CAST(? AS INTEGER)-v.created_at)/3600000.0*0.5) DESC, v.id DESC";
+  if(tab !== "following") binds.push(now());
+  binds.push(limit);
+  const rows = await env.DB.prepare(VIDEO_SELECT + where + order + " LIMIT ?").bind(...binds).all();
+  return json({ ok:true, tab, videos:(rows.results||[]).map(videoOut) });
+}
+
+async function handlePublish(request, env, user){
+  const b = await bodyJson(request);
+  const title = String(b.title||"").trim().slice(0,120), caption = String(b.caption||"").trim().slice(0,1000);
+  const bibleRef = String(b.bible_ref||"").trim().slice(0,80);
+  const effect = EFFECTS.indexOf(b.effect) >= 0 ? b.effect : "";
+  let tags = Array.isArray(b.tags) ? b.tags : String(b.tags||"").split(/[,，#\s]+/);
+  tags = [...new Set(tags.map(t=>String(t).trim().replace(/^#/,"").slice(0,24)).filter(Boolean))].slice(0,8);
+  if(!title && !caption) return err("写个标题或文案吧");
+  let mediaKey = null, mediaType = "video", mediaMime = null, externalUrl = null;
+  if(b.media_key){
+    const f = await env.DB.prepare("SELECT * FROM media_files WHERE media_key=? AND user_id=? AND status='done'")
+      .bind(String(b.media_key), user.id).first();
+    if(!f) return err("视频还没上传完");
+    mediaKey = f.media_key; mediaMime = f.mime;
+    mediaType = f.mime && f.mime.startsWith("image/") ? "image" : "video";
+  } else if(b.external_url){
+    const u = String(b.external_url).trim();
+    if(!/^https:\/\/[^\s]+$/.test(u)) return err("外链必须是 https 直链（只接你有权的合法公开片源）");
+    externalUrl = u.slice(0,1000);
+  } else return err("先上传视频/图片，或填合法公开片源直链");
+  const res = await env.DB.prepare(
+    "INSERT INTO xingshi_videos (user_id,title,caption,tags,bible_ref,effect,media_key,media_type,media_mime,external_url,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(user.id, title, caption, tags.join(","), bibleRef, effect, mediaKey, mediaType, mediaMime, externalUrl, now()).run();
+  await env.DB.prepare("UPDATE users SET xp=xp+20 WHERE id=?").bind(user.id).run();
+  const row = await env.DB.prepare(VIDEO_SELECT + " WHERE v.id=?").bind(user.id, user.id, user.id, res.meta.last_row_id).first();
+  return json({ ok:true, video: videoOut(row) });
+}
+
+async function toggle(env, table, videoId, userId){
+  const v = await env.DB.prepare("SELECT id FROM xingshi_videos WHERE id=?").bind(videoId).first();
+  if(!v) return err("视频不存在", 404);
+  const exist = await env.DB.prepare("SELECT 1 AS x FROM "+table+" WHERE video_id=? AND user_id=?").bind(videoId, userId).first();
+  if(exist) await env.DB.prepare("DELETE FROM "+table+" WHERE video_id=? AND user_id=?").bind(videoId, userId).run();
+  else await env.DB.prepare("INSERT INTO "+table+" (video_id,user_id,created_at) VALUES (?,?,?)").bind(videoId, userId, now()).run();
+  const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM "+table+" WHERE video_id=?").bind(videoId).first();
+  return json({ ok:true, active:!exist, count:c.n });
+}
+
+async function handleComments(env, videoId){
+  const rows = await env.DB.prepare(
+    "SELECT c.*, u.name AS author_name, u.name_style AS author_style, u.xp AS author_xp, u.avatar_key AS author_avatar" +
+    " FROM xingshi_comments c JOIN users u ON u.id=c.user_id WHERE c.video_id=? ORDER BY c.id ASC LIMIT 200").bind(videoId).all();
+  return json({ ok:true, comments:(rows.results||[]).map(c=>({ id:c.id, content:c.content, created_at:c.created_at,
+    author:{ id:c.user_id, name:c.author_name, name_style:c.author_style||"rainbow", level:levelOf(c.author_xp||0),
+      avatar_url:c.author_avatar?"/media/"+c.author_avatar:null } })) });
+}
+async function handleAddComment(request, env, user, videoId){
+  const b = await bodyJson(request);
+  const content = String(b.content||"").trim().slice(0,500);
+  if(!content) return err("评论不能为空");
+  const v = await env.DB.prepare("SELECT id FROM xingshi_videos WHERE id=?").bind(videoId).first();
+  if(!v) return err("视频不存在", 404);
+  const res = await env.DB.prepare("INSERT INTO xingshi_comments (video_id,user_id,content,created_at) VALUES (?,?,?,?)")
+    .bind(videoId, user.id, content, now()).run();
+  await env.DB.prepare("UPDATE users SET xp=xp+2 WHERE id=?").bind(user.id).run();
+  return json({ ok:true, id:res.meta.last_row_id });
+}
+async function handleFollow(env, user, followeeId){
+  if(followeeId === user.id) return err("不能关注自己");
+  const target = await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(followeeId).first();
+  if(!target) return err("用户不存在", 404);
+  const exist = await env.DB.prepare("SELECT 1 AS x FROM xingshi_follows WHERE follower_id=? AND followee_id=?").bind(user.id, followeeId).first();
+  if(exist) await env.DB.prepare("DELETE FROM xingshi_follows WHERE follower_id=? AND followee_id=?").bind(user.id, followeeId).run();
+  else await env.DB.prepare("INSERT INTO xingshi_follows (follower_id,followee_id,created_at) VALUES (?,?,?)").bind(user.id, followeeId, now()).run();
+  const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM xingshi_follows WHERE followee_id=?").bind(followeeId).first();
+  return json({ ok:true, following:!exist, followers:c.n });
+}
+async function handleProfile(env, viewer, userId){
+  const u = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(userId).first();
+  if(!u) return err("用户不存在", 404);
+  const uid = viewer ? viewer.id : 0;
+  const stats = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM xingshi_follows WHERE followee_id=?) AS followers," +
+    " (SELECT COUNT(*) FROM xingshi_follows WHERE follower_id=?) AS following," +
+    " (SELECT COUNT(*) FROM xingshi_likes l JOIN xingshi_videos v ON v.id=l.video_id WHERE v.user_id=?) AS likes_received").bind(userId, userId, userId).first();
+  const rows = await env.DB.prepare(VIDEO_SELECT + " WHERE v.user_id=? ORDER BY v.id DESC LIMIT 60").bind(uid, uid, uid, userId).all();
+  const following = viewer ? !!(await env.DB.prepare("SELECT 1 AS x FROM xingshi_follows WHERE follower_id=? AND followee_id=?").bind(viewer.id, userId).first()) : false;
+  return json({ ok:true, user:publicUser(u), stats, following, videos:(rows.results||[]).map(videoOut) });
+}
+async function handleSearchUsers(env, q){
+  if(!q) return json({ ok:true, users:[] });
+  const like = "%"+q+"%";
+  const rows = await env.DB.prepare("SELECT * FROM users WHERE name LIKE ? OR xingyu_no LIKE ? LIMIT 30").bind(like, like).all();
+  return json({ ok:true, users:(rows.results||[]).map(publicUser) });
+}
+
+export default {
+  async fetch(request, env){
+    const url = new URL(request.url), path = url.pathname;
+    try{
+      if(path === "/" || path === "/index.html")
+        return new Response(HTML, { headers:{ "content-type":"text/html; charset=utf-8", "cache-control":"no-store" } });
+      if(!env.DB) return err("服务器还没绑 D1 数据库", 500);
+      await ensureSchema(env);
+      if(path === "/api/health")
+        return json({ ok:true, app:"星视", version:"1.0.0", db:true, media:"d1-chunks", effects:EFFECTS, time:now() });
+      if(path.startsWith("/media/")) return handleMedia(request, env, decodeURIComponent(path.slice(7)));
+      if(path === "/api/register" && request.method === "POST") return handleRegister(request, env);
+      if(path === "/api/login" && request.method === "POST") return handleLogin(request, env);
+      const user = await authUser(request, env);
+      if(path === "/api/feed" && request.method === "GET") return handleFeed(env, user, url.searchParams);
+      if(path === "/api/users/search" && request.method === "GET") return handleSearchUsers(env, (url.searchParams.get("q")||"").trim());
+      let m;
+      if((m = /^\/api\/users\/(\d+)$/.exec(path)) && request.method === "GET") return handleProfile(env, user, parseInt(m[1],10));
+      if((m = /^\/api\/videos\/(\d+)\/comments$/.exec(path)) && request.method === "GET") return handleComments(env, parseInt(m[1],10));
+      if(!user) return err("请先登录（与星聊同账号）", 401);
+      if(path === "/api/me" && request.method === "GET") return json({ ok:true, user:publicUser(user) });
+      if(path === "/api/upload/init" && request.method === "POST") return handleUploadInit(request, env, user);
+      if((m = /^\/api\/upload\/([^/]+)\/part\/(\d+)$/.exec(path)) && request.method === "PUT")
+        return handleUploadPart(request, env, user, decodeURIComponent(m[1]), parseInt(m[2],10));
+      if((m = /^\/api\/upload\/([^/]+)\/complete$/.exec(path)) && request.method === "POST")
+        return handleUploadComplete(env, user, decodeURIComponent(m[1]));
+      if(path === "/api/videos" && request.method === "POST") return handlePublish(request, env, user);
+      if((m = /^\/api\/videos\/(\d+)\/like$/.exec(path)) && request.method === "POST") return toggle(env, "xingshi_likes", parseInt(m[1],10), user.id);
+      if((m = /^\/api\/videos\/(\d+)\/favorite$/.exec(path)) && request.method === "POST") return toggle(env, "xingshi_favorites", parseInt(m[1],10), user.id);
+      if((m = /^\/api\/videos\/(\d+)\/comments$/.exec(path)) && request.method === "POST") return handleAddComment(request, env, user, parseInt(m[1],10));
+      if((m = /^\/api\/videos\/(\d+)\/share$/.exec(path)) && request.method === "POST"){
+        await env.DB.prepare("UPDATE xingshi_videos SET shares=shares+1 WHERE id=?").bind(parseInt(m[1],10)).run();
+        const v = await env.DB.prepare("SELECT shares FROM xingshi_videos WHERE id=?").bind(parseInt(m[1],10)).first();
+        if(!v) return err("视频不存在", 404);
+        return json({ ok:true, shares:v.shares });
+      }
+      if((m = /^\/api\/videos\/(\d+)\/view$/.exec(path)) && request.method === "POST"){
+        await env.DB.prepare("UPDATE xingshi_videos SET views=views+1 WHERE id=?").bind(parseInt(m[1],10)).run();
+        return json({ ok:true });
+      }
+      if((m = /^\/api\/videos\/(\d+)$/.exec(path)) && request.method === "DELETE"){
+        const id = parseInt(m[1],10);
+        const v = await env.DB.prepare("SELECT * FROM xingshi_videos WHERE id=? AND user_id=?").bind(id, user.id).first();
+        if(!v) return err("只能删自己的视频", 404);
+        await env.DB.prepare("DELETE FROM xingshi_likes WHERE video_id=?").bind(id).run();
+        await env.DB.prepare("DELETE FROM xingshi_favorites WHERE video_id=?").bind(id).run();
+        await env.DB.prepare("DELETE FROM xingshi_comments WHERE video_id=?").bind(id).run();
+        await env.DB.prepare("DELETE FROM xingshi_videos WHERE id=?").bind(id).run();
+        if(v.media_key){
+          await env.DB.prepare("DELETE FROM media_chunks WHERE media_key=?").bind(v.media_key).run();
+          await env.DB.prepare("DELETE FROM media_files WHERE media_key=?").bind(v.media_key).run();
+        }
+        return json({ ok:true });
+      }
+      if((m = /^\/api\/users\/(\d+)\/follow$/.exec(path)) && request.method === "POST") return handleFollow(env, user, parseInt(m[1],10));
+      return err("接口不存在", 404);
+    }catch(e){
+      return err("服务器出错：" + (e && e.message ? e.message : e), 500);
+    }
+  }
+};
+
+// ---- 前端单页（原创界面）：竖屏上下滑信息流 ----
+const HTML = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>星视 · 福音短视频</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#070b1d;color:#fff;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
+#feed{height:100dvh;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none}
+#feed::-webkit-scrollbar{display:none}
+.slide{height:100dvh;scroll-snap-align:start;scroll-snap-stop:always;position:relative;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 90% at 50% 0%,#1b2560 0%,#070b1d 60%)}
+.slide video,.slide img.main{width:100%;height:100%;object-fit:contain;background:#000}
+.topbar{position:fixed;top:0;left:0;right:0;z-index:20;display:flex;align-items:center;gap:18px;padding:calc(12px + env(safe-area-inset-top)) 16px 10px;background:linear-gradient(rgba(0,0,0,.55),transparent)}
+.logo{font-size:20px;font-weight:800;letter-spacing:2px}
+.logo span{color:#ffd76a}
+.tabs{display:flex;gap:18px;margin:0 auto}
+.tab{font-size:17px;opacity:.65;padding-bottom:4px;cursor:pointer}
+.tab.on{opacity:1;font-weight:700;border-bottom:3px solid #ffd76a}
+.iconbtn{font-size:22px;cursor:pointer;background:none;border:none;color:#fff}
+.rail{position:absolute;right:10px;bottom:110px;z-index:10;display:flex;flex-direction:column;align-items:center;gap:18px}
+.rail button{background:none;border:none;color:#fff;font-size:30px;cursor:pointer;text-shadow:0 2px 8px rgba(0,0,0,.6)}
+.rail .cnt{font-size:12px;text-align:center;margin-top:-14px;text-shadow:0 1px 4px #000}
+.rail .liked{color:#ff4d6d}.rail .faved{color:#ffd76a}
+.avatar{width:52px;height:52px;border-radius:50%;border:2px solid #ffd76a;background:linear-gradient(135deg,#3b4bd8,#8a4bd8);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;overflow:hidden;cursor:pointer}
+.avatar img{width:100%;height:100%;object-fit:cover}
+.followplus{margin-top:-14px;width:20px;height:20px;border-radius:50%;background:#ff4d6d;color:#fff;border:none;font-size:15px;line-height:1;cursor:pointer;z-index:2}
+.meta{position:absolute;left:14px;right:86px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:10;text-shadow:0 1px 6px rgba(0,0,0,.8)}
+.meta .author{font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lv{background:linear-gradient(90deg,#b8860b,#ffd76a);color:#3a2a00;font-size:11px;font-weight:800;border-radius:8px;padding:2px 7px}
+.medal{font-size:11px;border:1px solid #ffd76a;color:#ffd76a;border-radius:8px;padding:1px 6px}
+.meta .title{font-size:16px;margin-top:8px;line-height:1.45}
+.meta .cap{font-size:14px;opacity:.92;margin-top:4px;line-height:1.45}
+.meta .bible{margin-top:8px;display:inline-block;background:rgba(255,215,106,.16);border:1px solid rgba(255,215,106,.6);color:#ffe9a8;border-radius:10px;padding:4px 10px;font-size:13px}
+.meta .tags{margin-top:8px;font-size:14px;color:#9fd8ff}
+.meta .tags span{margin-right:10px;cursor:pointer}
+.effect{position:absolute;top:calc(64px + env(safe-area-inset-top));left:14px;z-index:9;background:rgba(20,26,70,.55);border:1px solid rgba(255,215,106,.55);color:#ffe9a8;border-radius:999px;padding:5px 12px;font-size:13px;animation:glow 2.2s ease-in-out infinite}
+@keyframes glow{0%,100%{box-shadow:0 0 6px rgba(255,215,106,.25)}50%{box-shadow:0 0 18px rgba(255,215,106,.75)}}
+.name-rainbow{background:linear-gradient(90deg,#ff6b6b,#ffd76a,#6bffb8,#6bb8ff,#c86bff);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:flow 3s linear infinite}
+.name-gold{background:linear-gradient(90deg,#b8860b,#ffe9a8,#b8860b);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:flow 3s linear infinite}
+.name-ice{background:linear-gradient(90deg,#6bb8ff,#d8f4ff,#6bb8ff);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:flow 3s linear infinite}
+@keyframes flow{to{background-position:200% 0}}
+.bottombar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;justify-content:space-around;align-items:center;padding:8px 0 calc(8px + env(safe-area-inset-bottom));background:rgba(5,8,24,.88);border-top:1px solid rgba(255,255,255,.12)}
+.bottombar button{background:none;border:none;color:#fff;font-size:14px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px}
+.bottombar .plus{width:52px;height:36px;border-radius:12px;background:linear-gradient(90deg,#ff4d6d,#ffd76a);color:#20103a;font-size:24px;font-weight:900;justify-content:center}
+.empty{height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px}
+.empty h2{font-size:24px}.empty p{opacity:.75;line-height:1.7;max-width:340px}
+.bigbtn{background:linear-gradient(90deg,#ff4d6d,#ffd76a);color:#20103a;border:none;border-radius:999px;padding:13px 34px;font-size:17px;font-weight:800;cursor:pointer}
+.sheet{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.6);display:none}
+.sheet.open{display:block}
+.panel{position:absolute;left:0;right:0;bottom:0;max-height:86dvh;overflow-y:auto;background:#111736;border-radius:22px 22px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom))}
+.panel h3{font-size:19px;margin-bottom:14px}
+.panel input[type=text],.panel input[type=email],.panel input[type=password],.panel textarea,.panel select{width:100%;background:#1b2350;border:1px solid rgba(255,255,255,.18);color:#fff;border-radius:12px;padding:12px 14px;font-size:16px;margin-bottom:12px}
+.panel textarea{min-height:76px;resize:vertical}
+.panel label{font-size:13px;opacity:.75;display:block;margin-bottom:6px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.chip{border:1px solid rgba(255,215,106,.55);color:#ffe9a8;border-radius:999px;padding:6px 13px;font-size:14px;cursor:pointer;background:transparent}
+.chip.on{background:#ffd76a;color:#3a2a00;font-weight:700}
+.progress{height:10px;background:#1b2350;border-radius:6px;overflow:hidden;margin-bottom:12px;display:none}
+.progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff4d6d,#ffd76a)}
+.comment{display:flex;gap:10px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.comment .avatar{width:38px;height:38px;font-size:16px;flex:none}
+.comment .who{font-size:13px;opacity:.85}.comment .txt{font-size:15px;margin-top:2px;line-height:1.5;word-break:break-all}
+.row{display:flex;gap:10px}.row input{flex:1}
+.sendbtn{background:#ffd76a;color:#3a2a00;border:none;border-radius:12px;padding:0 20px;font-weight:800;font-size:16px;cursor:pointer}
+.ghostbtn{background:none;border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:999px;padding:10px 22px;font-size:15px;cursor:pointer}
+#toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);z-index:60;background:rgba(10,14,40,.94);border:1px solid rgba(255,215,106,.6);color:#fff;border-radius:999px;padding:10px 20px;font-size:15px;display:none;max-width:88vw;text-align:center}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;margin-top:14px}
+.grid .cell{aspect-ratio:3/4;background:#1b2350;position:relative;overflow:hidden;cursor:pointer}
+.grid .cell video,.grid .cell img{width:100%;height:100%;object-fit:cover}
+.grid .cell span{position:absolute;left:6px;bottom:6px;font-size:12px;text-shadow:0 1px 4px #000}
+.profilehead{text-align:center;padding:6px 0 4px}
+.profilehead .avatar{width:84px;height:84px;font-size:36px;margin:0 auto}
+.stats{display:flex;justify-content:center;gap:34px;margin:14px 0;font-size:14px}
+.stats b{display:block;font-size:19px}
+.hint{font-size:13px;opacity:.65;line-height:1.7;margin-bottom:12px}
+</style></head><body>
+<div class="topbar">
+  <div class="logo">星<span>视</span></div>
+  <div class="tabs"><div class="tab on" id="tabForYou">推荐</div><div class="tab" id="tabFollowing">关注</div></div>
+  <button class="iconbtn" id="searchBtn" aria-label="搜索">⌕</button>
+</div>
+<div id="feed"></div>
+<div class="bottombar">
+  <button id="homeBtn"><span style="font-size:21px">⌂</span>首页</button>
+  <button class="plus" id="publishBtn" aria-label="发布">＋</button>
+  <button id="meBtn"><span style="font-size:21px">☺</span>我的</button>
+</div>
+
+<div class="sheet" id="authSheet"><div class="panel">
+  <h3 id="authTitle">登录星视</h3>
+  <p class="hint">与星聊同一个账号：星聊注册过的邮箱直接登录；没注册过先注册，星聊也能用。</p>
+  <div id="nameRow" style="display:none"><label>昵称</label><input type="text" id="authName" placeholder="你的昵称"></div>
+  <label>邮箱</label><input type="email" id="authEmail" placeholder="邮箱">
+  <label>密码</label><input type="password" id="authPass" placeholder="至少 6 位">
+  <button class="bigbtn" id="authGo" style="width:100%">登录</button>
+  <p style="text-align:center;margin-top:14px"><button class="ghostbtn" id="authSwitch">没有账号？去注册</button></p>
+</div></div>
+
+<div class="sheet" id="publishSheet"><div class="panel">
+  <h3>发布到星视</h3>
+  <label>选择视频或图片（MP4/WebM/MOV/JPG/PNG，单文件 ≤200MB，长视频先压缩）</label>
+  <input type="file" id="pubFile" accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp,image/gif" style="margin-bottom:12px">
+  <div class="progress" id="pubProgress"><i></i></div>
+  <label>或填你有权的合法公开片源 https 直链（不接盗版）</label>
+  <input type="text" id="pubExternal" placeholder="https://…/video.mp4">
+  <label>标题</label><input type="text" id="pubTitle" placeholder="比如：创世纪第一章 · 神说要有光">
+  <label>文案</label><textarea id="pubCaption" placeholder="分享这段视频的感动…"></textarea>
+  <label>话题标签（空格分隔）</label><input type="text" id="pubTags" placeholder="福音 圣经 敬拜">
+  <label>圣经经文出处（可选）</label><input type="text" id="pubBible" placeholder="比如：创世纪 1:3">
+  <label>天使特效（每款不重复，选一个）</label>
+  <div class="chips" id="effectChips"></div>
+  <button class="bigbtn" id="pubGo" style="width:100%">发布</button>
+</div></div>
+
+<div class="sheet" id="commentSheet"><div class="panel">
+  <h3>评论</h3><div id="commentList"></div>
+  <div class="row" style="margin-top:14px"><input type="text" id="commentInput" placeholder="说点什么…"><button class="sendbtn" id="commentSend">发送</button></div>
+</div></div>
+
+<div class="sheet" id="searchSheet"><div class="panel">
+  <h3>搜索</h3>
+  <div class="row"><input type="text" id="searchInput" placeholder="搜视频、话题、作者、星语号"><button class="sendbtn" id="searchGo">搜索</button></div>
+  <div id="searchUsers" style="margin-top:12px"></div>
+</div></div>
+
+<div class="sheet" id="profileSheet"><div class="panel" id="profilePanel"></div></div>
+<div id="toast"></div>
+
+<script>
+var EFFECTS = ["天使之翼","白鸽橄榄","伯利恒之星","圣灵火焰","彩虹之约","挪亚方舟","生命河","金色号角","橄榄枝环","新耶路撒冷","晨星之光","恩典雨露"];
+var store = {
+  get: function(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set: function(k,v){ try{ localStorage.setItem(k,v); }catch(e){} },
+  del: function(k){ try{ localStorage.removeItem(k); }catch(e){} }
+};
+var state = { token: store.get("xingshi_token")||"", me: null, tab:"foryou", videos:[], commentVideoId:null, effect:"" };
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+var toastTimer = null;
+function toast(msg){ var t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(toastTimer); toastTimer=setTimeout(function(){ t.style.display="none"; }, 2600); }
+function api(path, opts){
+  opts = opts || {};
+  var headers = { "content-type":"application/json" };
+  if(state.token) headers["authorization"] = "Bearer " + state.token;
+  return fetch(path, { method: opts.method||"GET", headers: headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined }).then(function(r){
+    return r.json().then(function(d){ if(!r.ok || d.ok===false) throw new Error(d.error||"请求失败"); return d; });
+  });
+}
+function nameClass(style){ return style==="gold" ? "name-gold" : style==="ice" ? "name-ice" : "name-rainbow"; }
+function avatarHtml(author){
+  if(author.avatar_url) return '<div class="avatar" data-profile="'+author.id+'"><img src="'+esc(author.avatar_url)+'" alt=""></div>';
+  return '<div class="avatar" data-profile="'+author.id+'">'+esc((author.name||"星").slice(0,1))+'</div>';
+}
+function slideHtml(v){
+  var media = v.media_type==="image"
+    ? '<img class="main" src="'+esc(v.media_url)+'" alt="">'
+    : '<video src="'+esc(v.media_url)+'" loop playsinline preload="metadata"></video>';
+  var medals = (v.author.medals||[]).map(function(m){ return '<span class="medal">'+esc(m)+'</span>'; }).join("");
+  var tags = (v.tags||[]).map(function(t){ return '<span data-tag="'+esc(t)+'">#'+esc(t)+'</span>'; }).join("");
+  var followBtn = (state.me && state.me.id===v.author.id) ? "" :
+    '<button class="followplus" data-follow="'+v.author.id+'" title="关注">'+(v.following_author?"✓":"＋")+'</button>';
+  return '<section class="slide" data-vid="'+v.id+'">' + media +
+    (v.effect ? '<div class="effect">✦ '+esc(v.effect)+'</div>' : "") +
+    '<div class="rail">' + avatarHtml(v.author) + followBtn +
+      '<button data-like="'+v.id+'" class="'+(v.liked?"liked":"")+'">♥</button><div class="cnt" id="likeCnt'+v.id+'">'+v.like_count+'</div>' +
+      '<button data-comment="'+v.id+'">💬</button><div class="cnt">'+v.comment_count+'</div>' +
+      '<button data-fav="'+v.id+'" class="'+(v.favorited?"faved":"")+'">★</button><div class="cnt" id="favCnt'+v.id+'">'+v.favorite_count+'</div>' +
+      '<button data-share="'+v.id+'">↗</button><div class="cnt" id="shareCnt'+v.id+'">'+v.shares+'</div>' +
+    '</div>' +
+    '<div class="meta"><div class="author"><span class="'+nameClass(v.author.name_style)+'">@'+esc(v.author.name)+'</span>' +
+      '<span class="lv">LV'+v.author.level+'</span>' + medals + '</div>' +
+      (v.title ? '<div class="title">'+esc(v.title)+'</div>' : "") +
+      (v.caption ? '<div class="cap">'+esc(v.caption)+'</div>' : "") +
+      (v.bible_ref ? '<div class="bible">📖 '+esc(v.bible_ref)+'</div>' : "") +
+      (tags ? '<div class="tags">'+tags+'</div>' : "") +
+    '</div></section>';
+}
+var observer = null;
+function renderFeed(){
+  var feed = $("feed");
+  if(!state.videos.length){
+    feed.innerHTML = '<div class="empty"><h2>星视 · 福音短视频</h2>' +
+      '<p>'+(state.tab==="following" ? "你关注的人还没发视频。去推荐里关注作者，或自己发第一条。" : "这里还没有视频——没有假数据充数。发第一条福音短视频，让星视亮起来。")+'</p>' +
+      '<button class="bigbtn" onclick="openPublish()">＋ 发布第一条</button></div>';
+    return;
+  }
+  feed.innerHTML = state.videos.map(slideHtml).join("");
+  if(observer) observer.disconnect();
+  observer = new IntersectionObserver(function(entries){
+    entries.forEach(function(en){
+      var vid = en.target.querySelector("video");
+      if(en.isIntersecting){
+        if(vid){ vid.muted = false; vid.play().catch(function(){ vid.muted = true; vid.play().catch(function(){}); }); }
+        var id = en.target.getAttribute("data-vid");
+        if(state.token && id) api("/api/videos/"+id+"/view", { method:"POST", body:{} }).catch(function(){});
+      } else if(vid){ vid.pause(); }
+    });
+  }, { threshold: 0.65 });
+  feed.querySelectorAll(".slide").forEach(function(s){
+    observer.observe(s);
+    var vid = s.querySelector("video");
+    if(vid) vid.addEventListener("click", function(){ if(vid.paused) vid.play(); else vid.pause(); });
+  });
+}
+function loadFeed(query){
+  var path = "/api/feed?tab=" + state.tab + "&limit=20" + (query||"");
+  return api(path).then(function(d){ state.videos = d.videos; renderFeed(); $("feed").scrollTop = 0; })
+    .catch(function(e){ toast(e.message); if(/登录/.test(e.message)) openAuth(); });
+}
+function setTab(tab){
+  state.tab = tab;
+  $("tabForYou").className = "tab" + (tab==="foryou" ? " on" : "");
+  $("tabFollowing").className = "tab" + (tab==="following" ? " on" : "");
+  loadFeed();
+}
+function requireLogin(){ if(state.token) return true; openAuth(); return false; }
+
+// 登录 / 注册
+var authMode = "login";
+function openAuth(){ $("authSheet").className = "sheet open"; }
+function closeSheet(id){ $(id).className = "sheet"; }
+$("authSwitch").onclick = function(){
+  authMode = authMode==="login" ? "register" : "login";
+  $("authTitle").textContent = authMode==="login" ? "登录星视" : "注册星视（星聊同账号）";
+  $("nameRow").style.display = authMode==="register" ? "block" : "none";
+  $("authGo").textContent = authMode==="login" ? "登录" : "注册";
+  $("authSwitch").textContent = authMode==="login" ? "没有账号？去注册" : "已有账号？去登录";
+};
+$("authGo").onclick = function(){
+  var body = { email: $("authEmail").value.trim(), password: $("authPass").value };
+  if(authMode==="register") body.name = $("authName").value.trim();
+  api(authMode==="login" ? "/api/login" : "/api/register", { method:"POST", body:body }).then(function(d){
+    state.token = d.token; state.me = d.user; store.set("xingshi_token", d.token);
+    closeSheet("authSheet"); toast("欢迎，" + d.user.name); loadFeed();
+  }).catch(function(e){ toast(e.message); });
+};
+
+// 发布（分片上传带进度）
+function openPublish(){ if(!requireLogin()) return; $("publishSheet").className = "sheet open"; }
+window.openPublish = openPublish;
+$("effectChips").innerHTML = EFFECTS.map(function(e){ return '<button class="chip" data-effect="'+e+'">✦ '+e+'</button>'; }).join("");
+$("effectChips").addEventListener("click", function(ev){
+  var b = ev.target.closest("[data-effect]"); if(!b) return;
+  state.effect = state.effect===b.getAttribute("data-effect") ? "" : b.getAttribute("data-effect");
+  $("effectChips").querySelectorAll(".chip").forEach(function(c){
+    c.className = "chip" + (c.getAttribute("data-effect")===state.effect ? " on" : "");
+  });
+});
+function uploadFile(file){
+  return api("/api/upload/init", { method:"POST", body:{ filename:file.name, mime:file.type, size:file.size } }).then(function(init){
+    var bar = $("pubProgress"); bar.style.display = "block";
+    var fill = bar.querySelector("i"), chain = Promise.resolve();
+    for(var i=0;i<init.parts;i++){
+      (function(idx){
+        chain = chain.then(function(){
+          var blob = file.slice(idx*init.part_size, Math.min(file.size,(idx+1)*init.part_size));
+          return fetch("/api/upload/"+encodeURIComponent(init.upload_id)+"/part/"+(idx+1), {
+            method:"PUT", headers:{ "authorization":"Bearer "+state.token }, body:blob
+          }).then(function(r){ return r.json(); }).then(function(d){
+            if(d.ok===false) throw new Error(d.error||"上传失败");
+            fill.style.width = Math.round((idx+1)/init.parts*100) + "%";
+          });
+        });
+      })(i);
+    }
+    return chain.then(function(){
+      return api("/api/upload/"+encodeURIComponent(init.upload_id)+"/complete", { method:"POST", body:{} });
+    }).then(function(done){ bar.style.display="none"; fill.style.width="0"; return done.media_key; });
+  });
+}
+$("pubGo").onclick = function(){
+  var file = $("pubFile").files[0], external = $("pubExternal").value.trim();
+  if(!file && !external){ toast("先选视频/图片，或填合法公开片源直链"); return; }
+  $("pubGo").disabled = true; $("pubGo").textContent = file ? "上传中…" : "发布中…";
+  var prep = file ? uploadFile(file) : Promise.resolve(null);
+  prep.then(function(mediaKey){
+    return api("/api/videos", { method:"POST", body:{
+      title: $("pubTitle").value.trim(), caption: $("pubCaption").value.trim(),
+      tags: $("pubTags").value.trim(), bible_ref: $("pubBible").value.trim(),
+      effect: state.effect, media_key: mediaKey, external_url: external || null } });
+  }).then(function(){
+    closeSheet("publishSheet"); toast("发布成功 ✦"); setTab("foryou");
+  }).catch(function(e){ toast(e.message); }).then(function(){
+    $("pubGo").disabled = false; $("pubGo").textContent = "发布";
+  });
+};
+
+// 评论
+function openComments(videoId){
+  state.commentVideoId = videoId;
+  $("commentSheet").className = "sheet open";
+  $("commentList").innerHTML = '<p class="hint">加载中…</p>';
+  api("/api/videos/"+videoId+"/comments").then(function(d){
+    $("commentList").innerHTML = d.comments.length ? d.comments.map(function(c){
+      return '<div class="comment">' + avatarHtml(c.author) + '<div><div class="who"><span class="'+
+        nameClass(c.author.name_style)+'">'+esc(c.author.name)+'</span> · LV'+c.author.level+'</div>' +
+        '<div class="txt">'+esc(c.content)+'</div></div></div>';
+    }).join("") : '<p class="hint">还没有评论，来说第一句。</p>';
+  }).catch(function(e){ toast(e.message); });
+}
+$("commentSend").onclick = function(){
+  if(!requireLogin()) return;
+  var text = $("commentInput").value.trim(); if(!text) return;
+  api("/api/videos/"+state.commentVideoId+"/comments", { method:"POST", body:{ content:text } })
+    .then(function(){ $("commentInput").value=""; openComments(state.commentVideoId); })
+    .catch(function(e){ toast(e.message); });
+};
+
+// 主页
+function openProfile(userId){
+  $("profileSheet").className = "sheet open";
+  $("profilePanel").innerHTML = '<p class="hint">加载中…</p>';
+  api("/api/users/"+userId).then(function(d){
+    var u = d.user, isMe = state.me && state.me.id===u.id;
+    var cells = d.videos.map(function(v){
+      var thumb = v.media_type==="image" ? '<img src="'+esc(v.media_url)+'" alt="">'
+        : '<video src="'+esc(v.media_url)+'" preload="metadata" muted playsinline></video>';
+      return '<div class="cell" data-open-video="'+v.id+'">'+thumb+'<span>♥ '+v.like_count+'</span></div>';
+    }).join("");
+    $("profilePanel").innerHTML =
+      '<div class="profilehead">' + avatarHtml(u) +
+      '<div style="font-size:21px;font-weight:800;margin-top:10px" class="'+nameClass(u.name_style)+'">'+esc(u.name)+'</div>' +
+      '<div class="hint">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+(u.medals.length ? " · "+u.medals.join(" / ") : "")+'</div>' +
+      (u.bio ? '<div>'+esc(u.bio)+'</div>' : "") +
+      '<div class="stats"><div><b>'+d.stats.following+'</b>关注</div><div><b>'+d.stats.followers+'</b>粉丝</div><div><b>'+d.stats.likes_received+'</b>获赞</div></div>' +
+      (isMe ? '<button class="ghostbtn" id="logoutBtn">退出登录</button>'
+            : '<button class="bigbtn" id="profileFollow">'+(d.following?"已关注":"＋ 关注")+'</button>') +
+      '</div>' +
+      (d.videos.length ? '<div class="grid">'+cells+'</div>' : '<p class="hint" style="text-align:center;margin-top:16px">还没有发布视频</p>');
+    var fb = $("profileFollow");
+    if(fb) fb.onclick = function(){
+      if(!requireLogin()) return;
+      api("/api/users/"+u.id+"/follow", { method:"POST", body:{} }).then(function(){ openProfile(u.id); })
+        .catch(function(e){ toast(e.message); });
+    };
+    var lb = $("logoutBtn");
+    if(lb) lb.onclick = function(){
+      state.token=""; state.me=null; store.del("xingshi_token"); closeSheet("profileSheet"); toast("已退出"); loadFeed();
+    };
+  }).catch(function(e){ toast(e.message); });
+}
+
+// 全局点击委托
+document.addEventListener("click", function(ev){
+  var t;
+  if((t = ev.target.closest("[data-like]"))){
+    if(!requireLogin()) return;
+    var id = t.getAttribute("data-like");
+    api("/api/videos/"+id+"/like", { method:"POST", body:{} }).then(function(d){
+      t.className = d.active ? "liked" : ""; $("likeCnt"+id).textContent = d.count;
+    }).catch(function(e){ toast(e.message); });
+  } else if((t = ev.target.closest("[data-fav]"))){
+    if(!requireLogin()) return;
+    var fid = t.getAttribute("data-fav");
+    api("/api/videos/"+fid+"/favorite", { method:"POST", body:{} }).then(function(d){
+      t.className = d.active ? "faved" : ""; $("favCnt"+fid).textContent = d.count;
+      toast(d.active ? "已收藏 ★" : "已取消收藏");
+    }).catch(function(e){ toast(e.message); });
+  } else if((t = ev.target.closest("[data-comment]"))){
+    openComments(t.getAttribute("data-comment"));
+  } else if((t = ev.target.closest("[data-share]"))){
+    if(!requireLogin()) return;
+    var sid = t.getAttribute("data-share");
+    var link = location.origin + "/#video-" + sid;
+    if(navigator.share) navigator.share({ title:"星视 · 福音短视频", url:link }).catch(function(){});
+    else if(navigator.clipboard) navigator.clipboard.writeText(link).then(function(){ toast("链接已复制，去分享吧 ↗"); });
+    api("/api/videos/"+sid+"/share", { method:"POST", body:{} }).then(function(d){
+      $("shareCnt"+sid).textContent = d.shares;
+    }).catch(function(){});
+  } else if((t = ev.target.closest("[data-follow]"))){
+    if(!requireLogin()) return;
+    api("/api/users/"+t.getAttribute("data-follow")+"/follow", { method:"POST", body:{} }).then(function(d){
+      t.textContent = d.following ? "✓" : "＋"; toast(d.following ? "关注成功" : "已取消关注");
+    }).catch(function(e){ toast(e.message); });
+  } else if((t = ev.target.closest("[data-profile]"))){
+    openProfile(t.getAttribute("data-profile"));
+  } else if((t = ev.target.closest("[data-tag]"))){
+    closeSheet("searchSheet"); setTab("foryou");
+    loadFeed("&tag=" + encodeURIComponent(t.getAttribute("data-tag")));
+  } else if((t = ev.target.closest("[data-open-video]"))){
+    closeSheet("profileSheet"); setTab("foryou");
+  } else if(ev.target.classList && ev.target.classList.contains("sheet")){
+    ev.target.className = "sheet";
+  }
+});
+$("tabForYou").onclick = function(){ setTab("foryou"); };
+$("tabFollowing").onclick = function(){ if(requireLogin()) setTab("following"); };
+$("homeBtn").onclick = function(){ setTab("foryou"); };
+$("publishBtn").onclick = openPublish;
+$("meBtn").onclick = function(){ if(requireLogin()) openProfile(state.me.id); };
+$("searchBtn").onclick = function(){ $("searchSheet").className = "sheet open"; };
+$("searchGo").onclick = function(){
+  var q = $("searchInput").value.trim(); if(!q) return;
+  api("/api/users/search?q=" + encodeURIComponent(q)).then(function(d){
+    $("searchUsers").innerHTML = d.users.length ? d.users.map(function(u){
+      return '<div class="comment">' + avatarHtml(u) + '<div><div class="'+nameClass(u.name_style)+
+        '" style="font-weight:700">'+esc(u.name)+'</div><div class="who">星语号 '+esc(u.xingyu_no)+' · LV'+u.level+'</div></div></div>';
+    }).join("") : '<p class="hint">没找到这个用户，下面是相关视频。</p>';
+  }).catch(function(){});
+  state.tab = "foryou";
+  $("tabForYou").className = "tab on"; $("tabFollowing").className = "tab";
+  loadFeed("&q=" + encodeURIComponent(q));
+  toast("相关视频已在信息流，关掉搜索就能上下滑看");
+};
+
+// 启动：恢复登录（安全存储，拦 localStorage 也不白屏）
+if(state.token){
+  api("/api/me").then(function(d){ state.me = d.user; }).catch(function(){
+    state.token=""; store.del("xingshi_token");
+  }).then(loadFeed);
+} else loadFeed();
+</script></body></html>`;

@@ -1,0 +1,21 @@
+# 《星视》福音短视频 — Cloudflare Worker 配置（原创 © song / 福音传递爱 · 星语）
+# 默认绑定星聊同一个 D1（xingliao-db）：星视与星聊同账号，星聊注册的邮箱直接登录星视；
+# 只新增 xingshi_* 表，不动星聊现有数据。想完全独立就新建 D1 换 database_id。
+# 免费方案：不用 R2、不开通订阅、不绑付款方式。视频分片存 D1，免费总量 5GB。
+
+name = "xingshi-server"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xingliao-db"
+database_id = "ff89f0ce-c46e-4bab-9f2c-bb46eab70852"
+
+# 自定义域名 xingshi.szxfuyin.com（部署经 song 批准后启用下面两行，或在控制台添加自定义域）
+[[routes]]
+pattern = "xingshi.szxfuyin.com"
+custom_domain = true
+
+[vars]
+APP_NAME = "星视"

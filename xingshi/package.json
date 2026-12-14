@@ -1,0 +1,1 @@
+{"description":"星视 · 福音短视频（原创 © song / 福音传递爱 · 星语）","name":"xingshi-server","private":true,"scripts":{"test":"node test.mjs"},"type":"module","version":"1.0.0"}
