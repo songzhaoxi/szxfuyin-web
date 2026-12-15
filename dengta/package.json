@@ -1,1 +1,1 @@
-{"description":"兆西门户 · 个人门户建站（原创 © song）","name":"dengta-server","private":true,"scripts":{"test":"node test.mjs"},"type":"module","version":"1.0.0"}
+{"description":"NovaGate 新星智门 · 个人门户建站（原创 © song）","name":"dengta-server","private":true,"scripts":{"test":"node test.mjs"},"type":"module","version":"1.0.0"}

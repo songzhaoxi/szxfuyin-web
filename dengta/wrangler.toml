@@ -1,4 +1,4 @@
-# 《兆西门户》Cloudflare Worker 配置（原创 © song）
+# 《NovaGate 新星智门》Cloudflare Worker 配置（原创 © song）
 # 默认绑定星聊同一个 D1（xingliao-db）共用免费额度，只新增 dengta_* 表，不动现有数据。
 # 免费方案：不用 R2、不开通订阅、不绑付款方式。已部署免费 workers.dev，不绑 szxfuyin.com。
 
@@ -15,5 +15,5 @@ database_id = "ff89f0ce-c46e-4bab-9f2c-bb46eab70852"
 
 
 [vars]
-APP_NAME = "兆西门户"
-BRAND_EN = "Zhaoxi Portal"
+APP_NAME = "NovaGate 新星智门"
+BRAND_EN = "NovaGate"

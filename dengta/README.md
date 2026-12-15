@@ -1,6 +1,6 @@
-# 《兆西门户》综合门户建站 v1.1（服务器版）
+# 《NovaGate 新星智门》综合门户建站 v1.1（服务器版）
 
-**品牌**：兆西门户 · ZHAOXI PORTAL，口号「兆西开一门，万象汇一页」。原创 logo 见 `logo.svg`（兆西 Z 字金日、门户拱门，song 品牌 © song）。原名《灯塔一页》，2026-12-15 按 song 要求更名换标；数据库表名与登录令牌键保留兼容，已注册账号不受影响。
+**品牌**：NovaGate 新星智门 · NOVAGATE，口号「新星开智门，万象汇一页」。原创 logo 见 `logo.svg`（新星爆发、科技光环双轨道、智门拱门，大气科技 © song）。原名《灯塔一页》，2026-12-15 按 song 要求更名换标；数据库表名与登录令牌键保留兼容，已注册账号不受影响。
 
 原创品牌与代码 © song。品牌名按 song 2026-12-14 要求多样化，不再用「星什么」。
 
@@ -13,7 +13,7 @@
 | LinkStack（github.com/LinkStackOrg/LinkStack，3990★，2026-12-14 仍在更新） | AGPL-3.0 | 个人主页单页模型、链接列表排序/启停、主题换装、公开页与管理后台分离 |
 | Linkwarden（github.com/linkwarden/linkwarden，20701★，2026-12-14 仍在更新） | AGPL-3.0 | 链接收藏的数据模型、标签/搜索组织方式、协作与归档边界认知 |
 
-两者都是 AGPL-3.0：直接复制代码会强制本产品也按 AGPL 开源，所以《兆西门户》全部原创实现，
+两者都是 AGPL-3.0：直接复制代码会强制本产品也按 AGPL 开源，所以《NovaGate 新星智门》全部原创实现，
 只学架构思路，不含对方代码、品牌、界面素材。在其之上原创增加了：文章发布、链接点击统计、
 主页访问统计、发现/搜索公开主页、手机号+恢复码账号体系。
 
@@ -45,7 +45,7 @@ cd dengta-server
 wrangler deploy   # 用 song 已登录的 Cloudflare；只新增 dengta-server Worker
 ```
 
-只用免费 workers.dev 地址 https://dengta-server.zanmeishangdi88.workers.dev/ ，不绑定 szxfuyin.com（song 2026-12-15 决定）。打开 `/api/health` 看到 `{"ok":true,"app":"兆西门户",...}` 就是通了。
+只用免费 workers.dev 地址 https://dengta-server.zanmeishangdi88.workers.dev/ ，不绑定 szxfuyin.com（song 2026-12-15 决定）。打开 `/api/health` 看到 `{"ok":true,"app":"NovaGate 新星智门",...}` 就是通了。
 
 ## 真实边界（实话）
 
