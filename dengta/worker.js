@@ -132,8 +132,9 @@ export default {
     await ensureSchema(db);
 
     if (path === "/api/health") return json({ ok: true, app: "NovaGate 新星智门", brand: "NovaGate", slogan: "新星开智门，万象汇一页", themes: Object.keys(THEMES), time: Date.now() });
-    if (path === "/" && req.method === "GET")
-      return new Response(APP_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+    if ((path === "/" || path === "/index.html") && (req.method === "GET" || req.method === "HEAD"))
+      return new Response(req.method === "HEAD" ? null : APP_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    if (path === "/favicon.ico") return new Response(null, { status: 204 });
 
     // ---- 账号 ----
     if (path === "/api/register" && req.method === "POST") {
