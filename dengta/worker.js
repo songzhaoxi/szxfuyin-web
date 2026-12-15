@@ -32,6 +32,26 @@ async function ensureSchema(db) {
     `CREATE TABLE IF NOT EXISTS dengta_posts (
       id INTEGER PRIMARY KEY AUTOINCREMENT, page_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
       published INTEGER DEFAULT 1, views INTEGER DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+    // 社区论坛 / 商城 / 会员积分（原创板块，只学通用功能概念，不复制任何第三方主题代码素材）
+    `CREATE TABLE IF NOT EXISTS dengta_topics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+      views INTEGER DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS dengta_replies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+      body TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS dengta_products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL,
+      price_cents INTEGER NOT NULL, descr TEXT DEFAULT '', status INTEGER DEFAULT 1,
+      created_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS dengta_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL,
+      seller_id INTEGER NOT NULL, product_name TEXT NOT NULL, price_cents INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending_unpaid', created_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS dengta_points (
+      user_id INTEGER PRIMARY KEY, points INTEGER DEFAULT 0, updated_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS dengta_checkins (
+      user_id INTEGER NOT NULL, day TEXT NOT NULL, points INTEGER NOT NULL,
+      created_at INTEGER NOT NULL, PRIMARY KEY(user_id, day))`,
   ];
   for (const s of stmts) await db.prepare(s).run();
   schemaReady = true;
@@ -81,6 +101,33 @@ async function authUser(db, req) {
 function publicUser(u) { return { id: u.id, phone: u.phone, email: u.email, name: u.name }; }
 async function myPage(db, userId) {
   return await db.prepare("SELECT * FROM dengta_pages WHERE user_id=?").bind(userId).first();
+}
+
+// ---- VIP会员 + 积分签到（原创规则；支付未开通，不假开通） ----
+const CHECKIN_POINTS = 10;
+const LEVELS = [[0, "新星会员"], [50, "闪耀会员"], [150, "星辉会员"], [300, "星辰会员"], [600, "银河会员"], [1000, "宇宙会员"]];
+const VIP_TIERS = [
+  { id: "free", name: "免费会员", price: "免费", benefits: ["建专属主页与网址", "社区发话题、回复", "商城上架与下单意向", "每日签到得积分升级"] },
+  { id: "vip", name: "VIP会员", price: "支付未开通", benefits: ["免费会员全部权益", "主页 VIP 标识（开通后）", "更多模板与插件（开通后）", "优先展示（开通后）"] },
+  { id: "svip", name: "SVIP会员", price: "支付未开通", benefits: ["VIP 全部权益", "主页 SVIP 标识（开通后）", "专属主题（开通后）", "最高优先展示（开通后）"] },
+];
+function levelFor(points) {
+  let i = 0;
+  while (i + 1 < LEVELS.length && points >= LEVELS[i + 1][0]) i++;
+  const next = i + 1 < LEVELS.length ? LEVELS[i + 1][0] : null;
+  return { level: i + 1, level_title: "Lv" + (i + 1) + " " + LEVELS[i][1],
+           next_at: next, to_next: next === null ? 0 : next - points };
+}
+function todayKey() { // Asia/Shanghai 当天
+  return new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+}
+async function memberInfo(db, user) {
+  if (!user) return null;
+  const row = await db.prepare("SELECT points FROM dengta_points WHERE user_id=?").bind(user.id).first();
+  const points = row ? row.points : 0;
+  const chk = await db.prepare("SELECT day FROM dengta_checkins WHERE user_id=? AND day=?")
+    .bind(user.id, todayKey()).first();
+  return { points, ...levelFor(points), checked_today: !!chk, checkin_points: CHECKIN_POINTS };
 }
 
 function publicPageHtml(page, links, posts, origin) {
@@ -225,9 +272,11 @@ export default {
     }
     if (path === "/api/home" && req.method === "GET") {
       const pages=(await db.prepare("SELECT slug,title,subtitle,theme,views FROM dengta_pages WHERE published=1 ORDER BY views DESC,updated_at DESC LIMIT 12").all()).results;
-      const posts=(await db.prepare(`SELECT p.title,p.views,p.created_at,g.slug,g.title AS page_title FROM dengta_posts p JOIN dengta_pages g ON g.id=p.page_id WHERE p.published=1 AND g.published=1 ORDER BY p.created_at DESC LIMIT 12`).all()).results;
-      const c=await db.prepare("SELECT (SELECT COUNT(*) FROM dengta_pages WHERE published=1) pages,(SELECT COUNT(*) FROM dengta_posts WHERE published=1) posts,(SELECT COUNT(*) FROM dengta_users) users").first();
-      return json({ok:true,pages,posts,stats:c,categories:["生活","学习","娱乐","资讯","服务","商家","科技","福音"]});
+      const posts=(await db.prepare(`SELECT p.id,p.title,p.views,p.created_at,g.slug,g.title AS page_title FROM dengta_posts p JOIN dengta_pages g ON g.id=p.page_id WHERE p.published=1 AND g.published=1 ORDER BY p.created_at DESC LIMIT 12`).all()).results;
+      const topics=(await db.prepare(`SELECT t.id,t.title,t.views,t.created_at,t.updated_at,u.name AS author,(SELECT COUNT(*) FROM dengta_replies r WHERE r.topic_id=t.id) AS replies FROM dengta_topics t JOIN dengta_users u ON u.id=t.user_id ORDER BY t.updated_at DESC,t.id DESC LIMIT 12`).all()).results;
+      const products=(await db.prepare(`SELECT p.id,p.name,p.price_cents,p.descr,p.created_at,u.name AS seller FROM dengta_products p JOIN dengta_users u ON u.id=p.user_id WHERE p.status=1 ORDER BY p.id DESC LIMIT 12`).all()).results;
+      const c=await db.prepare("SELECT (SELECT COUNT(*) FROM dengta_pages WHERE published=1) pages,(SELECT COUNT(*) FROM dengta_posts WHERE published=1) posts,(SELECT COUNT(*) FROM dengta_users) users,(SELECT COUNT(*) FROM dengta_topics) topics,(SELECT COUNT(*) FROM dengta_products WHERE status=1) products").first();
+      return json({ok:true,pages,posts,topics,products,stats:c,categories:["生活","学习","娱乐","资讯","服务","商家","科技","福音"]});
     }
     const oauthMatch=path.match(/^\/api\/auth\/oauth\/(github|google|wechat|douyin|qq|weibo|x|facebook|xiaohongshu|xigua)$/);
     if(oauthMatch && req.method==="GET"){
@@ -249,6 +298,52 @@ export default {
          WHERE published=1 AND (title LIKE ? OR subtitle LIKE ? OR slug LIKE ?)
          ORDER BY views DESC, updated_at DESC LIMIT 50`).bind(q, q, q).all()).results;
       return json({ ok: true, pages: rows });
+    }
+
+    // ---- 社区论坛 / 商城 / 文章资讯 / 会员（公开读，写操作在登录后） ----
+    if (path === "/api/topics" && req.method === "GET") {
+      const rows = (await db.prepare(
+        `SELECT t.id,t.title,t.body,t.views,t.created_at,t.updated_at,u.name AS author,
+         (SELECT COUNT(*) FROM dengta_replies r WHERE r.topic_id=t.id) AS replies
+         FROM dengta_topics t JOIN dengta_users u ON u.id=t.user_id
+         ORDER BY t.updated_at DESC,t.id DESC LIMIT 50`).all()).results;
+      return json({ ok: true, topics: rows });
+    }
+    const topicMatch = path.match(/^\/api\/topics\/(\d+)$/);
+    if (topicMatch && req.method === "GET") {
+      const topic = await db.prepare(
+        `SELECT t.id,t.title,t.body,t.views,t.created_at,t.updated_at,u.name AS author
+         FROM dengta_topics t JOIN dengta_users u ON u.id=t.user_id WHERE t.id=?`)
+        .bind(Number(topicMatch[1])).first();
+      if (!topic) return fail("话题不存在", 404);
+      await db.prepare("UPDATE dengta_topics SET views=views+1 WHERE id=?").bind(topic.id).run();
+      topic.views += 1;
+      const replies = (await db.prepare(
+        `SELECT r.id,r.body,r.created_at,u.name AS author FROM dengta_replies r
+         JOIN dengta_users u ON u.id=r.user_id WHERE r.topic_id=? ORDER BY r.id ASC LIMIT 200`)
+        .bind(topic.id).all()).results;
+      return json({ ok: true, topic, replies });
+    }
+    if (path === "/api/products" && req.method === "GET") {
+      const rows = (await db.prepare(
+        `SELECT p.id,p.name,p.price_cents,p.descr,p.created_at,u.name AS seller
+         FROM dengta_products p JOIN dengta_users u ON u.id=p.user_id
+         WHERE p.status=1 ORDER BY p.id DESC LIMIT 50`).all()).results;
+      return json({ ok: true, products: rows.map(r => ({ ...r, price: r.price_cents / 100 })),
+                    note: "商城尚未接支付，下单只是意向单，不会扣款。" });
+    }
+    if (path === "/api/articles" && req.method === "GET") {
+      const rows = (await db.prepare(
+        `SELECT p.id,p.title,p.views,p.created_at,g.slug,g.title AS page_title
+         FROM dengta_posts p JOIN dengta_pages g ON g.id=p.page_id
+         WHERE p.published=1 AND g.published=1 ORDER BY p.created_at DESC LIMIT 50`).all()).results;
+      return json({ ok: true, articles: rows });
+    }
+    if (path === "/api/member" && req.method === "GET") {
+      const u = await authUser(db, req);
+      return json({ ok: true, tiers: VIP_TIERS, payment_open: false,
+        note: "VIP/SVIP 支付未开通，当前不收费、不假开通；每日签到积分真实累计升级。",
+        me: await memberInfo(db, u) });
     }
 
     // ---- 登录后 ----
@@ -274,6 +369,89 @@ export default {
           stats: { views: page.views, clicks: links.reduce((s, l) => s + l.clicks, 0),
                    post_views: posts.reduce((s, p) => s + p.views, 0) } });
       }
+      // ---- 社区发话题/回复 ----
+      if (path === "/api/topics" && req.method === "POST") {
+        const b = await bodyJson(req);
+        const title = String(b.title || "").trim().slice(0, 80);
+        const text = String(b.body || "").trim().slice(0, 5000);
+        if (!title || !text) return fail("话题标题和内容都要填写");
+        const now = Date.now();
+        const r = await db.prepare(
+          "INSERT INTO dengta_topics(user_id,title,body,created_at,updated_at) VALUES(?,?,?,?,?)")
+          .bind(user.id, title, text, now, now).run();
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      const replyMatch = path.match(/^\/api\/topics\/(\d+)\/replies$/);
+      if (replyMatch && req.method === "POST") {
+        const topic = await db.prepare("SELECT id FROM dengta_topics WHERE id=?")
+          .bind(Number(replyMatch[1])).first();
+        if (!topic) return fail("话题不存在", 404);
+        const b = await bodyJson(req);
+        const text = String(b.body || "").trim().slice(0, 2000);
+        if (!text) return fail("回复内容不能为空");
+        const now = Date.now();
+        const r = await db.prepare(
+          "INSERT INTO dengta_replies(topic_id,user_id,body,created_at) VALUES(?,?,?,?)")
+          .bind(topic.id, user.id, text, now).run();
+        await db.prepare("UPDATE dengta_topics SET updated_at=? WHERE id=?").bind(now, topic.id).run();
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      // ---- 商城上架/下单意向（未接支付，不假装付款） ----
+      if (path === "/api/products" && req.method === "POST") {
+        const b = await bodyJson(req);
+        const name = String(b.name || "").trim().slice(0, 60);
+        const price = Number(b.price);
+        if (!name) return fail("请填写商品名称");
+        if (!Number.isFinite(price) || price <= 0 || price > 1000000) return fail("价格要填大于0的数字（元）");
+        const cents = Math.round(price * 100);
+        if (cents < 1) return fail("价格至少0.01元");
+        const r = await db.prepare(
+          "INSERT INTO dengta_products(user_id,name,price_cents,descr,created_at) VALUES(?,?,?,?,?)")
+          .bind(user.id, name, cents, String(b.descr || "").trim().slice(0, 1000), Date.now()).run();
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      const orderMatch = path.match(/^\/api\/products\/(\d+)\/order$/);
+      if (orderMatch && req.method === "POST") {
+        const product = await db.prepare("SELECT * FROM dengta_products WHERE id=? AND status=1")
+          .bind(Number(orderMatch[1])).first();
+        if (!product) return fail("商品不存在或已下架", 404);
+        if (product.user_id === user.id) return fail("不能下单自己的商品");
+        const r = await db.prepare(
+          `INSERT INTO dengta_orders(product_id,buyer_id,seller_id,product_name,price_cents,status,created_at)
+           VALUES(?,?,?,?,?,'pending_unpaid',?)`)
+          .bind(product.id, user.id, product.user_id, product.name, product.price_cents, Date.now()).run();
+        return json({ ok: true, id: r.meta.last_row_id, paid: false, status: "pending_unpaid",
+          message: "下单意向已记录。商城尚未接支付，没有付款、不会扣款；请与卖家联系确认后再交易。" });
+      }
+      if (path === "/api/orders" && req.method === "GET") {
+        const bought = (await db.prepare(
+          `SELECT o.id,o.product_name,o.price_cents,o.status,o.created_at,u.name AS seller
+           FROM dengta_orders o JOIN dengta_users u ON u.id=o.seller_id
+           WHERE o.buyer_id=? ORDER BY o.id DESC LIMIT 50`).bind(user.id).all()).results;
+        const sales = (await db.prepare(
+          `SELECT o.id,o.product_name,o.price_cents,o.status,o.created_at,u.name AS buyer
+           FROM dengta_orders o JOIN dengta_users u ON u.id=o.buyer_id
+           WHERE o.seller_id=? ORDER BY o.id DESC LIMIT 50`).bind(user.id).all()).results;
+        return json({ ok: true, orders: bought, sales,
+                      note: "全部为意向单（未支付），商城尚未接支付。" });
+      }
+      // ---- 每日签到 + 积分等级 ----
+      if (path === "/api/checkin" && req.method === "POST") {
+        const day = todayKey(), now = Date.now();
+        const done = await db.prepare("SELECT day FROM dengta_checkins WHERE user_id=? AND day=?")
+          .bind(user.id, day).first();
+        if (done) return json({ ok: false, already: true,
+          error: "今天已经签到过了，明天再来", me: await memberInfo(db, user) }, 409);
+        await db.prepare("INSERT INTO dengta_checkins(user_id,day,points,created_at) VALUES(?,?,?,?)")
+          .bind(user.id, day, CHECKIN_POINTS, now).run();
+        await db.prepare(
+          `INSERT INTO dengta_points(user_id,points,updated_at) VALUES(?,?,?)
+           ON CONFLICT(user_id) DO UPDATE SET points=points+excluded.points,updated_at=excluded.updated_at`)
+          .bind(user.id, CHECKIN_POINTS, now).run();
+        return json({ ok: true, gained: CHECKIN_POINTS, me: await memberInfo(db, user) });
+      }
+      if (path === "/api/points" && req.method === "GET")
+        return json({ ok: true, me: await memberInfo(db, user) });
       if (path === "/api/page" && req.method === "PUT") {
         const b = await bodyJson(req);
         const slug = String(b.slug || "").trim().toLowerCase();
@@ -450,24 +628,48 @@ function doCalc(){try{var v=val("calcIn");if(!/^[0-9+*/.() -]+$/.test(v))throw 0
 function settingsSection(){return '<div class="sect" id="settings"><h2>设置 · 主题设置</h2></div><div class="card"><p>字体大小</p><button onclick="setFont(19)">标准</button><button onclick="setFont(21)">大字体</button><button onclick="setFont(24)">特大</button><p>当前模板：'+esc(store.get("nova_tpl")||"深海金")+'</p><p class="muted">模板、插件、字体都在本机保存，刷新不丢失。</p></div>'}
 function setFont(n){document.body.style.fontSize=n+"px";store.set("nova_font",n);say("字体已调为 "+n)}
 
+function needLogin(action){if(token)return false;say("请先登录再"+action+"，登录入口在页面下方。");var e=document.getElementById("login");if(e)e.scrollIntoView();return true}
+function yuan(c){return "¥"+(c/100).toFixed(2)}
+function communitySection(){return '<div class="sect" id="community"><h2>社区论坛</h2></div><div class="card"><div id="topicList">加载最新话题…</div><div id="topicDetail"></div><label>发新话题（登录后）</label><input id="topicTitle" placeholder="话题标题"><textarea id="topicBody" placeholder="说说你的想法、问题或分享"></textarea><button onclick="postTopic()">发布话题</button></div>'}
+function shopSection(){return '<div class="sect" id="shop"><h2>商城</h2></div><div class="card"><p class="muted">商城尚未接支付：下单只是意向单，不会扣款，请与卖家联系确认后再交易。</p><div id="productList">加载商品…</div><div id="orderList"></div><button class="ghost" onclick="myOrders()">我的订单</button><label>上架商品（登录后）</label><input id="prodName" placeholder="商品名称"><input id="prodPrice" type="number" min="0" step="0.01" placeholder="价格（元）"><textarea id="prodDescr" placeholder="商品说明"></textarea><button onclick="addProduct()">上架商品</button></div>'}
+function memberSection(){return '<div class="sect" id="member"><h2>VIP会员 · 积分签到</h2></div><div class="card"><div id="memberInfo">加载会员信息…</div><button onclick="doCheckin()">每日签到 +10积分</button><div id="tierList"></div><p class="muted">VIP/SVIP 支付未开通，当前不收费、不假开通；签到积分真实累计，按积分升级。</p></div>'}
+function articlesSection(){return '<div class="sect" id="articles"><h2>文章资讯</h2></div><div class="card"><div id="articleList">加载最新文章…</div></div>'}
+function fillSections(d){
+var tl=document.getElementById("topicList");if(tl)tl.innerHTML=d.topics&&d.topics.length?d.topics.map(function(t){return '<div class="item"><b>'+esc(t.title)+'</b><div class="muted">'+esc(t.author)+' · 回复 '+t.replies+' · 阅读 '+t.views+'</div><button class="small ghost" onclick="openTopic('+t.id+')">看话题 / 回复</button></div>'}).join(""):"暂无话题，登录后发第一个话题。";
+var pl=document.getElementById("productList");if(pl)pl.innerHTML=d.products&&d.products.length?d.products.map(function(x){return '<div class="item"><b>'+esc(x.name)+'</b> <span class="gold" style="font-size:24px;font-weight:900">'+yuan(x.price_cents)+'</span><div class="muted">'+esc(x.descr||"")+'</div><div class="muted">卖家 '+esc(x.seller)+'</div><button class="small" onclick="orderProduct('+x.id+')">下单意向</button></div>'}).join(""):"暂无商品，登录后上架第一个商品。";
+var al=document.getElementById("articleList");if(al)al.innerHTML=d.posts&&d.posts.length?d.posts.map(function(x){return '<div class="item"><a href="/p/'+esc(x.slug)+'/a/'+x.id+'"><b>'+esc(x.title)+'</b></a><div class="muted">'+esc(x.page_title)+' · 阅读 '+x.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。";}
+async function refreshSections(){try{fillSections(await api("/api/home"))}catch(e){say(e.message)}}
+async function postTopic(){if(needLogin("发话题"))return;try{await api("/api/topics",{method:"POST",body:{title:val("topicTitle"),body:val("topicBody")}});document.getElementById("topicTitle").value="";document.getElementById("topicBody").value="";say("话题已发布");await refreshSections()}catch(e){say(e.message)}}
+async function openTopic(id){try{var d=await api("/api/topics/"+id);var t=d.topic;
+document.getElementById("topicDetail").innerHTML='<div class="item"><h2>'+esc(t.title)+'</h2><p>'+esc(t.body)+'</p><div class="muted">'+esc(t.author)+' · 阅读 '+t.views+'</div></div>'+(d.replies.length?d.replies.map(function(r){return '<div class="item"><b>'+esc(r.author)+'</b><p>'+esc(r.body)+'</p></div>'}).join(""):'<p class="muted">还没有回复，来抢沙发。</p>')+'<textarea id="replyBody" placeholder="写回复（登录后）"></textarea><button onclick="postReply('+t.id+')">发表回复</button>';
+document.getElementById("topicDetail").scrollIntoView()}catch(e){say(e.message)}}
+async function postReply(id){if(needLogin("回复"))return;try{await api("/api/topics/"+id+"/replies",{method:"POST",body:{body:val("replyBody")}});say("回复已发表");await openTopic(id);await refreshSections()}catch(e){say(e.message)}}
+async function addProduct(){if(needLogin("上架商品"))return;try{await api("/api/products",{method:"POST",body:{name:val("prodName"),price:Number(val("prodPrice")),descr:val("prodDescr")}});document.getElementById("prodName").value="";document.getElementById("prodPrice").value="";document.getElementById("prodDescr").value="";say("商品已上架");await refreshSections()}catch(e){say(e.message)}}
+async function orderProduct(id){if(needLogin("下单"))return;try{var d=await api("/api/products/"+id+"/order",{method:"POST",body:{}});say(d.message);await myOrders()}catch(e){say(e.message)}}
+async function myOrders(){if(needLogin("看订单"))return;try{var d=await api("/api/orders");
+document.getElementById("orderList").innerHTML='<h2>我的订单（意向单 · 未支付）</h2>'+(d.orders.length?d.orders.map(function(o){return '<div class="item"><b>'+esc(o.product_name)+'</b> '+yuan(o.price_cents)+'<div class="muted">卖家 '+esc(o.seller)+' · 未支付意向单</div></div>'}).join(""):'<p class="muted">暂无订单</p>')+(d.sales.length?'<h2>卖出的意向单</h2>'+d.sales.map(function(o){return '<div class="item"><b>'+esc(o.product_name)+'</b> '+yuan(o.price_cents)+'<div class="muted">买家 '+esc(o.buyer)+' · 未支付意向单</div></div>'}).join(""):"")}catch(e){say(e.message)}}
+async function loadMember(){try{var d=await api("/api/member");var mi=document.getElementById("memberInfo");if(!mi)return;
+mi.innerHTML=d.me?'<p style="font-size:24px">我的积分 <b class="gold">'+d.me.points+'</b> · '+esc(d.me.level_title)+(d.me.next_at?' · 距下一级还差 '+d.me.to_next+' 分':" · 已满级")+'</p><p class="muted">'+(d.me.checked_today?"今天已签到，明天再来。":"今天还没签到，点下面按钮 +10 分。")+'</p>':'<p>登录后每日签到得积分、升级会员等级。</p>';
+document.getElementById("tierList").innerHTML='<div class="grid">'+d.tiers.map(function(t){return '<div class="plugin"><b>'+esc(t.name)+'</b><p class="gold" style="font-size:22px;font-weight:900">'+esc(t.price)+'</p>'+t.benefits.map(function(b){return '<div class="muted">· '+esc(b)+'</div>'}).join("")+'</div>'}).join("")+'</div>'}catch(e){}}
+async function doCheckin(){if(needLogin("签到"))return;try{var d=await api("/api/checkin",{method:"POST",body:{}});say("签到成功 +"+d.gained+" 积分，现在 "+d.me.points+" 分 · "+d.me.level_title);await loadMember()}catch(e){say(e.message);await loadMember()}}
 async function homeView(){document.getElementById("nav").style.display="none";
 var cats=[["生活","家","吃喝玩乐 · 日常好物 · 同城服务"],["学习","学","课程知识 · 技能成长 · 读书"],["娱乐","乐","视频音乐 · 游戏 · 影视"],["资讯","讯","新闻动态 · 文章 · 热点"],["服务","服","便民工具 · 办事 · 查询"],["商家","商","店铺品牌 · 推广 · 名片"],["科技","科","AI软件 · 互联网 · 智能"],["福音","恩","信仰祝福 · 分享 · 敬拜"]];
 var quick=[["星聊","聊天 · 朋友圈 · 通话","https://xingliao.szxfuyin.com/"],["星视","短视频 · 全球推流","https://xingshi.szxfuyin.com/"],["福音传递爱","主站 · 博客 · 直播","https://szxfuyin.com/"],["马斯克动态","火箭 · 星舰 · Tesla","https://spacexsidragon.com/"],["天气预报","查天气 · 出行参考","https://www.weather.com.cn/"],["地图导航","找地点 · 查路线","https://map.baidu.com/"],["在线翻译","中英互译 · 多语言","https://fanyi.baidu.com/"],["GitHub","全球开源 · 开发灵感","https://github.com/"]];
 var now=new Date();var week=["日","一","二","三","四","五","六"][now.getDay()];
-v('<div class="topnav"><a href="#templates">模板</a><a href="#plugins">插件</a><a href="#settings">设置</a><a href="#login">登录</a><a href="#cats">分类</a></div><section class="hero"><span class="badge">综合门户 · 万象汇一页</span><h2>一扇智门<br>汇聚你的<span class="gold">全部世界</span></h2><p class="sub">个人主页、商家名片、生活学习、娱乐资讯、科技服务——不用登录先逛，登录后免费建你自己的专属网址。</p>'+
+v('<div class="topnav"><a href="#community">社区</a><a href="#shop">商城</a><a href="#member">会员</a><a href="#articles">文章</a><a href="#cats">分类</a><a href="#templates">模板</a><a href="#plugins">插件</a><a href="#settings">设置</a><a href="#login">登录</a></div><section class="hero"><span class="badge">综合门户 · 万象汇一页</span><h2>一扇智门<br>汇聚你的<span class="gold">全部世界</span></h2><p class="sub">个人主页、商家名片、生活学习、娱乐资讯、科技服务——不用登录先逛，登录后免费建你自己的专属网址。</p>'+
 '<div class="row"><input id="hq" placeholder="搜主页、商家、文章、分类"><button onclick="homeSearch()">搜索</button></div>'+
 '<div class="hot"><button onclick="catSearch(\\'生活\\')">生活</button><button onclick="catSearch(\\'科技\\')">科技</button><button onclick="catSearch(\\'商家\\')">商家</button><button onclick="catSearch(\\'福音\\')">福音</button><button onclick="authView(\\'register\\')">免费建站</button></div></section>'+
 '<div class="widgets"><div class="widget"><b>'+(now.getMonth()+1)+'月'+now.getDate()+'日</b><br>星期'+week+' · 今日门户</div><div class="widget"><b>8大分类</b><br>生活到科技全覆盖</div><div class="widget"><b>10平台</b><br>各大平台登录入口</div><div class="widget"><b>免费建站</b><br>专属网址 · 文章链接</div></div>'+
-'<div class="sect"><h2>综合分类</h2></div><div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')"><i>'+c[1]+'</i><br>'+c[0]+'<span>'+c[2]+'</span></button>'}).join("")+'</div>'+
+'<div class="sect" id="cats"><h2>综合分类</h2></div><div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')"><i>'+c[1]+'</i><br>'+c[0]+'<span>'+c[2]+'</span></button>'}).join("")+'</div>'+
 '<div class="sect"><h2>精选直达</h2></div><div class="quick">'+quick.map(function(q){return '<a href="'+q[2]+'" target="_blank" rel="noopener">'+q[0]+'<span>'+q[1]+'</span></a>'}).join("")+'</div>'+
-tplSection()+pluginSection()+settingsSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
+communitySection()+shopSection()+memberSection()+articlesSection()+tplSection()+pluginSection()+settingsSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
 '<div class="sect" id="login"><h2>登录 / 注册</h2></div><div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
 '<button onclick="doLogin()">登录进入</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button><p class="muted">注册即建站：专属网址、链接管理、文章发布、访问统计，手机上就能管。恢复码找回密码，不花钱。</p></div>'+
 '<p class="muted" style="text-align:center">NovaGate 新星智门 · © song · 架构蒸馏 Glance / Homepage / Dashy / Homarr，只学板块不复制代码品牌</p>');
-setInterval(function(){var e=document.getElementById("clk");if(e)e.textContent=new Date().toLocaleTimeString("zh-CN")},1000);try{var d=await api("/api/home");
+setInterval(function(){var e=document.getElementById("clk");if(e)e.textContent=new Date().toLocaleTimeString("zh-CN")},1000);try{var d=await api("/api/home");fillSections(d);loadMember();
 document.getElementById("homeData").innerHTML='<div class="sect"><h2>门户动态</h2></div><div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div>'+
 '<div class="card"><h2>热门主页</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div>'}).join(""):"暂无公开主页，注册后第一个建站就是你。")+'</div>'+
-'<div class="card"><h2>最新文章</h2>'+(d.posts.length?d.posts.map(function(p){return '<div class="item"><b>'+esc(p.title)+'</b><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。")+'</div>';
+'<div class="card"><h2>最新文章</h2>'+(d.posts.length?d.posts.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'/a/'+p.id+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。")+'</div>';
 }catch(e){document.getElementById("homeData").innerHTML='<div class="card">'+esc(e.message)+'</div>'}}
 function catSearch(c){document.getElementById("hq").value=c;homeSearch()}
 async function homeSearch(){var q=val("hq");var d=await api("/api/discover?q="+encodeURIComponent(q));
