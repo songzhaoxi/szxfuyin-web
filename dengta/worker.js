@@ -555,33 +555,86 @@ export default {
 const APP_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>NovaGate 新星智门 · 新星开智门，万象汇一页</title><meta name="description" content="NovaGate 新星智门综合建站：个人、商家、生活、学习、娱乐、资讯、服务，一页汇聚你的链接与文章。"><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20128%20128%22%20role%3D%22img%22%20aria-label%3D%22NovaGate%20%E6%96%B0%E6%98%9F%E6%99%BA%E9%97%A8%E6%A0%87%E5%BF%97%22%3E%0A%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2302040f%22/%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%230a1e4a%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23123a7d%22/%3E%3C/linearGradient%3E%0A%3CradialGradient%20id%3D%22halo%22%20cx%3D%22.5%22%20cy%3D%22.5%22%20r%3D%22.5%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%22.95%22/%3E%3Cstop%20offset%3D%22.3%22%20stop-color%3D%22%237dd3fc%22%20stop-opacity%3D%22.6%22/%3E%3Cstop%20offset%3D%22.65%22%20stop-color%3D%22%23f2a93b%22%20stop-opacity%3D%22.28%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22%20stop-opacity%3D%220%22/%3E%3C/radialGradient%3E%0A%3ClinearGradient%20id%3D%22gold%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fff7cc%22/%3E%3Cstop%20offset%3D%22.5%22%20stop-color%3D%22%23f2c14e%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23d97706%22/%3E%3C/linearGradient%3E%0A%3ClinearGradient%20id%3D%22nova%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffffff%22/%3E%3Cstop%20offset%3D%22.45%22%20stop-color%3D%22%23bae6fd%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22/%3E%3C/linearGradient%3E%3C/defs%3E%0A%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2230%22%20fill%3D%22url%28%23g%29%22/%3E%0A%3Ccircle%20cx%3D%2224%22%20cy%3D%2226%22%20r%3D%222%22%20fill%3D%22%23fff%22/%3E%3Ccircle%20cx%3D%22104%22%20cy%3D%2222%22%20r%3D%222.4%22%20fill%3D%22%23fff%22/%3E%3Ccircle%20cx%3D%22112%22%20cy%3D%2258%22%20r%3D%221.8%22%20fill%3D%22%23bae6fd%22/%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2266%22%20r%3D%221.8%22%20fill%3D%22%23bae6fd%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2256%22%20r%3D%2244%22%20fill%3D%22url%28%23halo%29%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2256%22%20r%3D%2240%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%227%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2256%22%20r%3D%2240%22%20fill%3D%22none%22%20stroke%3D%22%237dd3fc%22%20stroke-width%3D%222.5%22%20stroke-dasharray%3D%2210%2014%22%20opacity%3D%22.9%22/%3E%0A%3Cpath%20d%3D%22M64%2018%20L72%2048%20L102%2056%20L72%2064%20L64%2094%20L56%2064%20L26%2056%20L56%2048%20Z%22%20fill%3D%22url%28%23nova%29%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2256%22%20r%3D%228%22%20fill%3D%22%23ffffff%22/%3E%0A%3Cpath%20d%3D%22M30%20116%20C30%20102%2044%2096%2064%2096%20C84%2096%2098%20102%2098%20116%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%228%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M18%20116%20H110%22%20stroke%3D%22%237dd3fc%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22/%3E%0A%3C/svg%3E">
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
-background:#0b2a4a;color:#fff;font-size:19px;line-height:1.6}
-main{max-width:720px;margin:0 auto;padding:22px 16px 90px}
-.brand{display:flex;align-items:center;gap:16px;margin-top:8px}.logo{width:84px;height:84px;flex:0 0 84px}.logo svg{width:100%;height:100%;display:block;filter:drop-shadow(0 8px 18px rgba(0,0,0,.35))}.en{letter-spacing:3px;font-size:15px;color:#7fe7dc;font-weight:700}h1{font-size:40px;margin:0;line-height:1.15}.gold{color:#f2c14e}.sub{opacity:.9;font-size:20px}
-.card{background:rgba(255,255,255,.08);border:1px solid rgba(242,193,78,.45);border-radius:18px;padding:18px;margin:16px 0}
-label{display:block;font-size:17px;margin:12px 0 4px;opacity:.92}
-input,textarea,select{width:100%;font-size:19px;padding:13px;border-radius:12px;border:1px solid #7fa3c4;
-background:#fff;color:#12263a}textarea{min-height:110px}
-button{font-size:20px;font-weight:700;padding:14px 20px;border:0;border-radius:14px;background:#f2c14e;color:#0b2a4a;
-cursor:pointer;margin:8px 6px 8px 0}button.ghost{background:transparent;color:#f2c14e;border:2px solid #f2c14e}
-button.small{font-size:17px;padding:9px 14px}.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}
-nav{position:fixed;left:0;right:0;bottom:0;background:#071d33;display:flex;border-top:1px solid #f2c14e}
-nav button{flex:1;background:none;color:#fff;border-radius:0;margin:0;padding:15px 2px;font-size:18px}
-nav button.on{color:#f2c14e}.item{border-top:1px solid rgba(255,255,255,.25);padding:12px 0}
-.item b{font-size:21px}.muted{opacity:.82;font-size:16px}.msg{white-space:pre-wrap;color:#ffe9a8;font-size:18px}
-a{color:#f2c14e}.stat{display:flex;gap:10px}.stat div{flex:1;text-align:center;background:rgba(255,255,255,.08);
-border-radius:14px;padding:12px}.stat b{display:block;font-size:30px;color:#f2c14e}body{font-size:21px;background:radial-gradient(900px 500px at 50% -100px,#1d4e89,#071d33)}h2{font-size:30px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.cat,.plat{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border:1px solid rgba(242,193,78,.5);border-radius:18px;padding:18px;font-size:23px;font-weight:800;color:#fff;text-decoration:none}.cat span{display:block;font-size:17px;font-weight:400;opacity:.85}.plat{text-align:center;font-size:20px;padding:16px 6px}.hero{text-align:center;padding:18px 0}.hero .logo{width:120px;height:120px;margin:auto}.hero h1{font-size:46px}
-.topnav{display:flex;gap:8px;overflow:auto;padding:12px 2px;position:sticky;top:0;background:rgba(7,29,51,.92);z-index:8}
-.topnav a{flex:0 0 auto;color:#fff;text-decoration:none;font-weight:800;font-size:19px;padding:10px 16px;border:1px solid rgba(125,211,252,.4);border-radius:999px}
-.tpl{border-radius:20px;padding:18px;color:#fff;min-height:150px;border:2px solid rgba(255,255,255,.35)}
-.tpl b{font-size:26px}.plugin{background:rgba(255,255,255,.09);border:1px solid rgba(125,211,252,.35);border-radius:20px;padding:18px}
-.plugin b{font-size:24px}.onbtn{background:#22c55e!important;color:#fff!important}
-</style></head><body><main>
-<div class="brand"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NovaGate 新星智门标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#02040f"/><stop offset=".55" stop-color="#0a1e4a"/><stop offset="1" stop-color="#123a7d"/></linearGradient><radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".3" stop-color="#7dd3fc" stop-opacity=".6"/><stop offset=".65" stop-color="#f2a93b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a93b" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff7cc"/><stop offset=".5" stop-color="#f2c14e"/><stop offset="1" stop-color="#d97706"/></linearGradient><linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#bae6fd"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="24" cy="26" r="2" fill="#fff"/><circle cx="104" cy="22" r="2.4" fill="#fff"/><circle cx="112" cy="58" r="1.8" fill="#bae6fd"/><circle cx="16" cy="66" r="1.8" fill="#bae6fd"/><circle cx="64" cy="56" r="44" fill="url(#halo)"/><circle cx="64" cy="56" r="40" fill="none" stroke="url(#gold)" stroke-width="7"/><circle cx="64" cy="56" r="40" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="10 14" opacity=".9"/><path d="M64 18 L72 48 L102 56 L72 64 L64 94 L56 64 L26 56 L56 48 Z" fill="url(#nova)"/><circle cx="64" cy="56" r="8" fill="#ffffff"/><path d="M30 116 C30 102 44 96 64 96 C84 96 98 102 98 116" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/><path d="M18 116 H110" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/></svg></span><div><h1>NovaGate <span class="gold">新星智门</span></h1><div class="en">NOVAGATE</div></div></div>
-<div class="sub">新星开智门，万象汇一页。个人、商家、生活、学习、娱乐、资讯、服务综合门户：专属网址、重要链接、文章发布，手机上就能管。</div>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:#f2f5f9;color:#1d2a38;font-size:19px;line-height:1.6}
+a{color:#0b5fa5;text-decoration:none}a:hover{color:#d97706}
+.sitehead{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.96);border-bottom:1px solid #e3eaf2;box-shadow:0 2px 14px rgba(15,45,80,.06)}
+.sitehead-in{max-width:1180px;margin:0 auto;padding:10px 16px;display:flex;align-items:center;gap:18px}
+.brand{display:flex;align-items:center;gap:12px;flex:0 0 auto}.logo{width:52px;height:52px;flex:0 0 52px}.logo svg{width:100%;height:100%;display:block;border-radius:14px}
+.brand h1{font-size:25px;margin:0;line-height:1.15;color:#0b2a4a;white-space:nowrap}.gold{color:#d97706}.en{letter-spacing:3px;font-size:11px;color:#0e7490;font-weight:800}
+.headnav{display:flex;gap:4px;overflow:auto;flex:1;scrollbar-width:none}.headnav::-webkit-scrollbar{display:none}
+.headnav a{flex:0 0 auto;color:#24384d;font-weight:700;font-size:19px;padding:9px 13px;border-radius:10px}.headnav a:hover{background:#eef4fb;color:#0b5fa5}
+.headauth{display:flex;gap:8px;flex:0 0 auto}.headauth button{margin:0;padding:10px 18px;font-size:18px;border-radius:999px}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+.sub{color:#5a6b7c;font-size:18px}.msg{white-space:pre-wrap;color:#b45309;font-size:18px;min-height:8px}
+.card{background:#fff;border:1px solid #e3eaf2;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 3px 14px rgba(15,45,80,.05)}
+label{display:block;font-size:17px;margin:12px 0 4px;color:#42566b}
+input,textarea,select{width:100%;font-size:19px;padding:13px;border-radius:12px;border:1px solid #c3d2e2;background:#fff;color:#12263a}textarea{min-height:100px}
+button{font-size:20px;font-weight:700;padding:13px 20px;border:0;border-radius:12px;background:linear-gradient(135deg,#f2c14e,#e8930c);color:#3a2403;cursor:pointer;margin:8px 6px 8px 0}
+button.ghost{background:#fff;color:#0b5fa5;border:2px solid #bcd3ea}button.small{font-size:17px;padding:9px 14px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}.row button{flex:0 0 auto}
+nav#nav{position:fixed;left:0;right:0;bottom:0;background:#0b2a4a;display:flex;z-index:20}
+nav#nav button{flex:1;background:none;color:#fff;border-radius:0;margin:0;padding:15px 2px;font-size:18px}nav#nav button.on{color:#f2c14e}
+.item{border-top:1px solid #e8eef5;padding:13px 0}.item:first-child{border-top:0}.item b{font-size:21px;color:#16283c}
+.muted{color:#71839a;font-size:16px}.sect{margin:30px 0 4px;display:flex;align-items:center;gap:12px}
+.sect h2{font-size:27px;margin:0;color:#0b2a4a}.sect:before{content:"";width:6px;height:28px;border-radius:3px;background:linear-gradient(#f2c14e,#e8930c)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.cat{background:#fff;border:1px solid #e3eaf2;border-radius:16px;padding:18px;font-size:23px;font-weight:800;color:#16283c;text-align:left;margin:0;box-shadow:0 3px 12px rgba(15,45,80,.05)}
+.cat i{display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#0b2a4a,#155e9c);color:#f2c14e;font-style:normal;font-size:22px;margin-bottom:8px}
+.cat span{display:block;font-size:16px;font-weight:400;color:#71839a;margin-top:4px}
+.plat{background:#f7fafd;border:1px solid #e3eaf2;border-radius:14px;text-align:center;font-size:19px;font-weight:700;padding:15px 6px;color:#24384d}
+.plat i{display:block;font-style:normal;font-size:24px;color:#0b5fa5;margin-bottom:2px}
+.portal{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start}
+.carousel{position:relative;border-radius:20px;overflow:hidden;min-height:300px;color:#fff;box-shadow:0 10px 30px rgba(11,42,74,.25)}
+.slide{position:absolute;inset:0;padding:42px 38px;opacity:0;transition:opacity .7s;display:flex;flex-direction:column;justify-content:center}
+.slide.on{opacity:1;position:relative}
+.slide h2{font-size:42px;margin:8px 0;line-height:1.2}.slide p{font-size:20px;opacity:.94;max-width:560px;margin:6px 0 16px}
+.badge{display:inline-block;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);padding:5px 14px;border-radius:999px;font-size:16px;font-weight:700;width:fit-content}
+.dots{position:absolute;right:20px;bottom:16px;display:flex;gap:8px;z-index:2}.dots button{width:12px;height:12px;border-radius:50%;padding:0;margin:0;background:rgba(255,255,255,.45)}.dots button.on{background:#f2c14e}
+.searchbar{display:flex;gap:10px;background:#fff;border:1px solid #e3eaf2;border-radius:16px;padding:14px;margin:16px 0;box-shadow:0 3px 14px rgba(15,45,80,.05)}
+.searchbar input{border:0;background:#f2f6fb}.searchbar button{margin:0;flex:0 0 auto;padding:13px 30px}
+.chips{display:flex;gap:9px;overflow:auto;padding:2px 0 8px;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+.chips button{flex:0 0 auto;margin:0;background:#fff;color:#24384d;border:1px solid #d7e3ef;border-radius:999px;padding:9px 20px;font-size:18px}
+.chips button:hover{border-color:#f2c14e;color:#b45309}
+.artgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.art{background:#fff;border:1px solid #e3eaf2;border-radius:16px;overflow:hidden;box-shadow:0 3px 14px rgba(15,45,80,.05)}
+.art .cover{height:130px;display:flex;align-items:center;justify-content:center;font-size:52px;font-weight:900;color:rgba(255,255,255,.92)}
+.art .body{padding:16px}.art b{font-size:21px;color:#16283c;line-height:1.4}
+.empty{border:2px dashed #cfdeee;border-radius:16px;padding:34px 20px;text-align:center;background:#fbfdff;color:#5a6b7c}
+.empty .big{font-size:44px}.empty b{display:block;font-size:22px;color:#24384d;margin:6px 0}
+.side .card{margin:0 0 16px}.side h3{margin:0 0 10px;font-size:22px;color:#0b2a4a}
+.hotitem{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid #eef3f8}.hotitem:first-of-type{border-top:0}
+.hotitem .no{flex:0 0 30px;height:30px;border-radius:9px;background:#eef4fb;color:#0b5fa5;font-weight:900;text-align:center;line-height:30px}
+.hotitem:nth-child(2) .no,.hotitem:nth-child(3) .no,.hotitem:nth-child(4) .no{background:linear-gradient(135deg,#f2c14e,#e8930c);color:#fff}
+.stat{display:flex;gap:10px}.stat div{flex:1;text-align:center;background:#f7fafd;border:1px solid #e8eef5;border-radius:14px;padding:12px 4px;color:#5a6b7c;font-size:15px}
+.stat b{display:block;font-size:30px;color:#0b2a4a}
+.quick{display:grid;grid-template-columns:1fr 1fr;gap:10px}.quick a{background:#f7fafd;border:1px solid #e8eef5;border-radius:13px;padding:13px;font-weight:800;color:#16283c;font-size:18px}
+.quick a span{display:block;font-weight:400;font-size:14px;color:#71839a}
+.tpl{border-radius:18px;padding:20px;color:#fff;min-height:160px}.tpl b{font-size:26px}
+.plugin{background:#fff;border:1px solid #e3eaf2;border-radius:16px;padding:18px}.plugin b{font-size:23px;color:#16283c}
+.onbtn{background:#16a34a!important;color:#fff!important}
+.widgets{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}
+.widget{background:#fff;border:1px solid #e3eaf2;border-radius:15px;padding:16px;color:#5a6b7c}.widget b{font-size:24px;color:#0b2a4a}
+footer.sitefoot{background:#0b1e33;color:#b9c9da;margin-top:44px}
+.foot-in{max-width:1180px;margin:0 auto;padding:38px 16px 26px;display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:26px}
+.foot-in h4{color:#fff;font-size:20px;margin:0 0 12px}.foot-in a{display:block;color:#b9c9da;padding:5px 0;font-size:17px}.foot-in a:hover{color:#f2c14e}
+.footbar{border-top:1px solid rgba(255,255,255,.14);text-align:center;padding:16px;font-size:15px;color:#8fa6bc}
+@media(max-width:900px){.portal{grid-template-columns:1fr}.foot-in{grid-template-columns:1fr 1fr}.slide h2{font-size:32px}.slide{padding:30px 22px}.carousel{min-height:260px}}
+@media(max-width:640px){body{font-size:19px}.brand h1{font-size:20px}.logo{width:44px;height:44px;flex-basis:44px}.headnav{display:none}.headauth button{padding:8px 13px;font-size:16px}.grid{grid-template-columns:1fr 1fr}.artgrid{grid-template-columns:1fr}main{padding:12px 12px 50px}}
+</style></head><body>
+<header class="sitehead"><div class="sitehead-in">
+<a class="brand" href="/" onclick="homeView();return false"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NovaGate 新星智门标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#02040f"/><stop offset=".55" stop-color="#0a1e4a"/><stop offset="1" stop-color="#123a7d"/></linearGradient><radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".3" stop-color="#7dd3fc" stop-opacity=".6"/><stop offset=".65" stop-color="#f2a93b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a93b" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff7cc"/><stop offset=".5" stop-color="#f2c14e"/><stop offset="1" stop-color="#d97706"/></linearGradient><linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#bae6fd"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="24" cy="26" r="2" fill="#fff"/><circle cx="104" cy="22" r="2.4" fill="#fff"/><circle cx="112" cy="58" r="1.8" fill="#bae6fd"/><circle cx="16" cy="66" r="1.8" fill="#bae6fd"/><circle cx="64" cy="56" r="44" fill="url(#halo)"/><circle cx="64" cy="56" r="40" fill="none" stroke="url(#gold)" stroke-width="7"/><circle cx="64" cy="56" r="40" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="10 14" opacity=".9"/><path d="M64 18 L72 48 L102 56 L72 64 L64 94 L56 64 L26 56 L56 48 Z" fill="url(#nova)"/><circle cx="64" cy="56" r="8" fill="#ffffff"/><path d="M30 116 C30 102 44 96 64 96 C84 96 98 102 98 116" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/><path d="M18 116 H110" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/></svg></span><span><h1>NovaGate <span class="gold">新星智门</span></h1><span class="en">NOVAGATE</span></span></a>
+<nav class="headnav"><a href="#articles">文章</a><a href="#community">社区</a><a href="#shop">商城</a><a href="#member">VIP会员</a><a href="#cats">分类</a><a href="#templates">模板</a><a href="#plugins">插件</a><a href="#settings">设置</a></nav>
+<div class="headauth"><button class="ghost" onclick="goLogin()">登录</button><button onclick="authView('register')">注册</button></div>
+</div></header>
+<main>
 <div id="msg" class="msg"></div><div id="view"></div>
 </main>
+<footer class="sitefoot"><div class="foot-in">
+<div><h4>NovaGate 新星智门</h4><p>新星开智门，万象汇一页。综合门户：文章、社区、商城、会员、个人主页与商家名片，一页汇聚你的全部世界。</p></div>
+<div><h4>逛一逛</h4><a href="#articles">文章资讯</a><a href="#community">社区论坛</a><a href="#shop">商城</a><a href="#member">VIP会员</a></div>
+<div><h4>建站</h4><a href="#templates">整套模板</a><a href="#plugins">插件市场</a><a href="#cats">综合分类</a><a href="#settings">主题设置</a></div>
+<div><h4>账号</h4><a href="#login">登录</a><a href="javascript:;" onclick="authView('register')">注册新账号</a><a href="javascript:;" onclick="authView('reset')">找回密码</a></div>
+</div><div class="footbar">NovaGate 新星智门 · © song · 原创门户，架构蒸馏 Glance / Homepage / Dashy / Homarr，只学板块不复制代码品牌</div></footer>
 <nav id="nav" style="display:none">
 <button data-t="home" class="on">我的主页</button><button data-t="links">链接</button>
 <button data-t="posts">文章</button><button data-t="discover">发现</button><button data-t="account">账号</button>
@@ -628,6 +681,13 @@ function doCalc(){try{var v=val("calcIn");if(!/^[0-9+*/.() -]+$/.test(v))throw 0
 function settingsSection(){return '<div class="sect" id="settings"><h2>设置 · 主题设置</h2></div><div class="card"><p>字体大小</p><button onclick="setFont(19)">标准</button><button onclick="setFont(21)">大字体</button><button onclick="setFont(24)">特大</button><p>当前模板：'+esc(store.get("nova_tpl")||"深海金")+'</p><p class="muted">模板、插件、字体都在本机保存，刷新不丢失。</p></div>'}
 function setFont(n){document.body.style.fontSize=n+"px";store.set("nova_font",n);say("字体已调为 "+n)}
 
+function goLogin(){var e=document.getElementById("login");if(e){e.scrollIntoView({behavior:"smooth"})}else{authView("login")}}
+var slideTimer=null;
+function showSlide(n){var sl=document.querySelectorAll(".slide"),dt=document.querySelectorAll(".dots button");if(!sl.length)return;n=((n%sl.length)+sl.length)%sl.length;sl.forEach(function(x,i){x.classList.toggle("on",i===n)});dt.forEach(function(x,i){x.classList.toggle("on",i===n)});window._slide=n}
+function startCarousel(){if(slideTimer)clearInterval(slideTimer);window._slide=0;slideTimer=setInterval(function(){if(document.querySelector(".slide"))showSlide((window._slide||0)+1)},4500)}
+function emptyBox(icon,title,desc,btn){return '<div class="empty"><div class="big">'+icon+'</div><b>'+title+'</b><p>'+desc+'</p>'+(btn||"")+'</div>'}
+var COVERS=["linear-gradient(135deg,#0b2a4a,#155e9c)","linear-gradient(135deg,#7c3aed,#db2777)","linear-gradient(135deg,#0f766e,#22c55e)","linear-gradient(135deg,#b45309,#f59e0b)","linear-gradient(135deg,#be123c,#f97316)","linear-gradient(135deg,#1d4ed8,#06b6d4)"];
+function artCard(x,i){return '<div class="art"><a href="/p/'+esc(x.slug)+'/a/'+x.id+'"><div class="cover" style="background:'+COVERS[i%COVERS.length]+'">'+esc(String(x.title||"文").slice(0,1))+'</div></a><div class="body"><a href="/p/'+esc(x.slug)+'/a/'+x.id+'"><b>'+esc(x.title)+'</b></a><div class="muted">'+esc(x.page_title)+' · 阅读 '+x.views+'</div></div></div>'}
 function needLogin(action){if(token)return false;say("请先登录再"+action+"，登录入口在页面下方。");var e=document.getElementById("login");if(e)e.scrollIntoView();return true}
 function yuan(c){return "¥"+(c/100).toFixed(2)}
 function communitySection(){return '<div class="sect" id="community"><h2>社区论坛</h2></div><div class="card"><div id="topicList">加载最新话题…</div><div id="topicDetail"></div><label>发新话题（登录后）</label><input id="topicTitle" placeholder="话题标题"><textarea id="topicBody" placeholder="说说你的想法、问题或分享"></textarea><button onclick="postTopic()">发布话题</button></div>'}
@@ -635,9 +695,9 @@ function shopSection(){return '<div class="sect" id="shop"><h2>商城</h2></div>
 function memberSection(){return '<div class="sect" id="member"><h2>VIP会员 · 积分签到</h2></div><div class="card"><div id="memberInfo">加载会员信息…</div><button onclick="doCheckin()">每日签到 +10积分</button><div id="tierList"></div><p class="muted">VIP/SVIP 支付未开通，当前不收费、不假开通；签到积分真实累计，按积分升级。</p></div>'}
 function articlesSection(){return '<div class="sect" id="articles"><h2>文章资讯</h2></div><div class="card"><div id="articleList">加载最新文章…</div></div>'}
 function fillSections(d){
-var tl=document.getElementById("topicList");if(tl)tl.innerHTML=d.topics&&d.topics.length?d.topics.map(function(t){return '<div class="item"><b>'+esc(t.title)+'</b><div class="muted">'+esc(t.author)+' · 回复 '+t.replies+' · 阅读 '+t.views+'</div><button class="small ghost" onclick="openTopic('+t.id+')">看话题 / 回复</button></div>'}).join(""):"暂无话题，登录后发第一个话题。";
-var pl=document.getElementById("productList");if(pl)pl.innerHTML=d.products&&d.products.length?d.products.map(function(x){return '<div class="item"><b>'+esc(x.name)+'</b> <span class="gold" style="font-size:24px;font-weight:900">'+yuan(x.price_cents)+'</span><div class="muted">'+esc(x.descr||"")+'</div><div class="muted">卖家 '+esc(x.seller)+'</div><button class="small" onclick="orderProduct('+x.id+')">下单意向</button></div>'}).join(""):"暂无商品，登录后上架第一个商品。";
-var al=document.getElementById("articleList");if(al)al.innerHTML=d.posts&&d.posts.length?d.posts.map(function(x){return '<div class="item"><a href="/p/'+esc(x.slug)+'/a/'+x.id+'"><b>'+esc(x.title)+'</b></a><div class="muted">'+esc(x.page_title)+' · 阅读 '+x.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。";}
+var tl=document.getElementById("topicList");if(tl)tl.innerHTML=d.topics&&d.topics.length?d.topics.map(function(t){return '<div class="item"><b>'+esc(t.title)+'</b><div class="muted">'+esc(t.author)+' · 回复 '+t.replies+' · 阅读 '+t.views+'</div><button class="small ghost" onclick="openTopic('+t.id+')">看话题 / 回复</button></div>'}).join(""):emptyBox("💬","还没有话题","社区刚开张，登录后发第一个话题，大家一起来聊。",'<button onclick="goLogin()">登录发话题</button>');
+var pl=document.getElementById("productList");if(pl)pl.innerHTML=d.products&&d.products.length?d.products.map(function(x){return '<div class="item"><b>'+esc(x.name)+'</b> <span class="gold" style="font-size:24px;font-weight:900">'+yuan(x.price_cents)+'</span><div class="muted">'+esc(x.descr||"")+'</div><div class="muted">卖家 '+esc(x.seller)+'</div><button class="small" onclick="orderProduct('+x.id+')">下单意向</button></div>'}).join(""):emptyBox("🛍️","商城还没有商品","登录后上架第一个商品，下单只是意向单、不扣款。",'<button onclick="goLogin()">登录上架</button>');
+var al=document.getElementById("articleList");if(al)al.innerHTML=d.posts&&d.posts.length?'<div class="artgrid">'+d.posts.map(artCard).join("")+'</div>':emptyBox("📰","还没有文章","登录后发布第一篇，文章会展示在这里和你的主页上。",'<button onclick="goLogin()">登录写文章</button>');}
 async function refreshSections(){try{fillSections(await api("/api/home"))}catch(e){say(e.message)}}
 async function postTopic(){if(needLogin("发话题"))return;try{await api("/api/topics",{method:"POST",body:{title:val("topicTitle"),body:val("topicBody")}});document.getElementById("topicTitle").value="";document.getElementById("topicBody").value="";say("话题已发布");await refreshSections()}catch(e){say(e.message)}}
 async function openTopic(id){try{var d=await api("/api/topics/"+id);var t=d.topic;
@@ -656,20 +716,30 @@ async function homeView(){document.getElementById("nav").style.display="none";
 var cats=[["生活","家","吃喝玩乐 · 日常好物 · 同城服务"],["学习","学","课程知识 · 技能成长 · 读书"],["娱乐","乐","视频音乐 · 游戏 · 影视"],["资讯","讯","新闻动态 · 文章 · 热点"],["服务","服","便民工具 · 办事 · 查询"],["商家","商","店铺品牌 · 推广 · 名片"],["科技","科","AI软件 · 互联网 · 智能"],["福音","恩","信仰祝福 · 分享 · 敬拜"]];
 var quick=[["星聊","聊天 · 朋友圈 · 通话","https://xingliao.szxfuyin.com/"],["星视","短视频 · 全球推流","https://xingshi.szxfuyin.com/"],["福音传递爱","主站 · 博客 · 直播","https://szxfuyin.com/"],["马斯克动态","火箭 · 星舰 · Tesla","https://spacexsidragon.com/"],["天气预报","查天气 · 出行参考","https://www.weather.com.cn/"],["地图导航","找地点 · 查路线","https://map.baidu.com/"],["在线翻译","中英互译 · 多语言","https://fanyi.baidu.com/"],["GitHub","全球开源 · 开发灵感","https://github.com/"]];
 var now=new Date();var week=["日","一","二","三","四","五","六"][now.getDay()];
-v('<div class="topnav"><a href="#community">社区</a><a href="#shop">商城</a><a href="#member">会员</a><a href="#articles">文章</a><a href="#cats">分类</a><a href="#templates">模板</a><a href="#plugins">插件</a><a href="#settings">设置</a><a href="#login">登录</a></div><section class="hero"><span class="badge">综合门户 · 万象汇一页</span><h2>一扇智门<br>汇聚你的<span class="gold">全部世界</span></h2><p class="sub">个人主页、商家名片、生活学习、娱乐资讯、科技服务——不用登录先逛，登录后免费建你自己的专属网址。</p>'+
-'<div class="row"><input id="hq" placeholder="搜主页、商家、文章、分类"><button onclick="homeSearch()">搜索</button></div>'+
-'<div class="hot"><button onclick="catSearch(\\'生活\\')">生活</button><button onclick="catSearch(\\'科技\\')">科技</button><button onclick="catSearch(\\'商家\\')">商家</button><button onclick="catSearch(\\'福音\\')">福音</button><button onclick="authView(\\'register\\')">免费建站</button></div></section>'+
-'<div class="widgets"><div class="widget"><b>'+(now.getMonth()+1)+'月'+now.getDate()+'日</b><br>星期'+week+' · 今日门户</div><div class="widget"><b>8大分类</b><br>生活到科技全覆盖</div><div class="widget"><b>10平台</b><br>各大平台登录入口</div><div class="widget"><b>免费建站</b><br>专属网址 · 文章链接</div></div>'+
+var slides=[["综合门户 · 万象汇一页","一扇智门，汇聚你的全部世界","文章、社区、商城、会员、个人主页与商家名片——不用登录先逛，登录后免费建你自己的专属网址。","linear-gradient(120deg,#071d33,#155e9c 60%,#0e7490)","免费注册建站","authView('register')"],
+["社区 · 商城 · VIP会员","聊一聊，逛一逛，签到升级","社区发话题回复、商城上架下单意向、每日签到 +10 积分升级会员，真实数据、真实累计。","linear-gradient(120deg,#3b0764,#7c3aed 55%,#db2777)","去社区逛逛","document.getElementById('community').scrollIntoView({behavior:'smooth'})"],
+["整套模板 · 插件市场","6套模板 8个插件，一键装上","深海金、葡萄紫、湖水青等整套模板，时钟日历待办计算器等真插件，装卸自由、本机保存。","linear-gradient(120deg,#052e22,#0f766e 55%,#22c55e)","看模板插件","document.getElementById('templates').scrollIntoView({behavior:'smooth'})"]];
+v('<section class="carousel">'+slides.map(function(x,i){return '<div class="slide'+(i===0?" on":"")+'" style="background:'+x[3]+'"><span class="badge">'+x[0]+'</span><h2>'+x[1]+'</h2><p>'+x[2]+'</p><div><button onclick="'+x[5]+'">'+x[4]+'</button></div></div>'}).join("")+'<div class="dots">'+slides.map(function(x,i){return '<button class="'+(i===0?"on":"")+'" onclick="showSlide('+i+')" aria-label="第'+(i+1)+'张"></button>'}).join("")+'</div></section>'+
+'<div class="searchbar"><input id="hq" placeholder="搜主页、商家、文章、分类" onkeydown="if(event.key===\\'Enter\\')homeSearch()"><button onclick="homeSearch()">搜索</button></div>'+
+'<div class="chips"><button onclick="catSearch(\\'生活\\')">生活</button><button onclick="catSearch(\\'科技\\')">科技</button><button onclick="catSearch(\\'商家\\')">商家</button><button onclick="catSearch(\\'福音\\')">福音</button><button onclick="document.getElementById(\\'articles\\').scrollIntoView({behavior:\\'smooth\\'})">最新文章</button><button onclick="document.getElementById(\\'community\\').scrollIntoView({behavior:\\'smooth\\'})">社区话题</button><button onclick="authView(\\'register\\')">免费建站</button></div>'+
+'<div class="portal"><div>'+
+articlesSection()+
 '<div class="sect" id="cats"><h2>综合分类</h2></div><div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')"><i>'+c[1]+'</i><br>'+c[0]+'<span>'+c[2]+'</span></button>'}).join("")+'</div>'+
-'<div class="sect"><h2>精选直达</h2></div><div class="quick">'+quick.map(function(q){return '<a href="'+q[2]+'" target="_blank" rel="noopener">'+q[0]+'<span>'+q[1]+'</span></a>'}).join("")+'</div>'+
-communitySection()+shopSection()+memberSection()+articlesSection()+tplSection()+pluginSection()+settingsSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
-'<div class="sect" id="login"><h2>登录 / 注册</h2></div><div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
-'<button onclick="doLogin()">登录进入</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button><p class="muted">注册即建站：专属网址、链接管理、文章发布、访问统计，手机上就能管。恢复码找回密码，不花钱。</p></div>'+
-'<p class="muted" style="text-align:center">NovaGate 新星智门 · © song · 架构蒸馏 Glance / Homepage / Dashy / Homarr，只学板块不复制代码品牌</p>');
+communitySection()+shopSection()+memberSection()+
+'</div><aside class="side">'+
+'<div class="card"><h3>今日门户</h3><div class="widgets" style="grid-template-columns:1fr 1fr;margin:0"><div class="widget"><b>'+(now.getMonth()+1)+'月'+now.getDate()+'日</b><br>星期'+week+'</div><div class="widget"><b>8大分类</b><br>生活到科技</div><div class="widget"><b>10平台</b><br>登录入口</div><div class="widget"><b>免费建站</b><br>专属网址</div></div></div>'+
+'<div id="homeData"><div class="card">加载热门内容…</div></div>'+
+'<div class="card"><h3>精选直达</h3><div class="quick">'+quick.map(function(q){return '<a href="'+q[2]+'" target="_blank" rel="noopener">'+q[0]+'<span>'+q[1]+'</span></a>'}).join("")+'</div></div>'+
+'<div class="card"><h3>会员签到</h3><p class="muted">每日签到 +10 积分，积分升级会员等级。VIP支付未开通，不收费、不假开通。</p><button onclick="document.getElementById(\\'member\\').scrollIntoView({behavior:\\'smooth\\'})">去签到</button></div>'+
+'</aside></div>'+
+tplSection()+pluginSection()+settingsSection()+platformGrid()+
+'<div class="sect" id="login"><h2>登录 / 注册</h2></div><div class="card" style="max-width:640px"><h2 style="margin-top:0">手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
+'<button onclick="doLogin()">登录进入</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button><p class="muted">注册即建站：专属网址、链接管理、文章发布、访问统计，手机上就能管。恢复码找回密码，不花钱。</p></div>');
+startCarousel();
 setInterval(function(){var e=document.getElementById("clk");if(e)e.textContent=new Date().toLocaleTimeString("zh-CN")},1000);try{var d=await api("/api/home");fillSections(d);loadMember();
-document.getElementById("homeData").innerHTML='<div class="sect"><h2>门户动态</h2></div><div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div>'+
-'<div class="card"><h2>热门主页</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div>'}).join(""):"暂无公开主页，注册后第一个建站就是你。")+'</div>'+
-'<div class="card"><h2>最新文章</h2>'+(d.posts.length?d.posts.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'/a/'+p.id+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。")+'</div>';
+document.getElementById("homeData").innerHTML='<div class="card"><h3>门户动态</h3><div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div></div>'+
+'<div class="card"><h3>热门主页</h3>'+(d.pages.length?d.pages.map(function(p,i){return '<div class="hotitem"><span class="no">'+(i+1)+'</span><div><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div></div>'}).join(""):emptyBox("🏠","还没有公开主页","注册后第一个建站就是你。",'<button class="small" onclick="authView(\\'register\\')">免费建站</button>'))+'</div>'+
+'<div class="card"><h3>最新文章</h3>'+(d.posts.length?d.posts.map(function(p,i){return '<div class="hotitem"><span class="no">'+(i+1)+'</span><div><a href="/p/'+esc(p.slug)+'/a/'+p.id+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div></div>'}).join(""):emptyBox("📰","还没有文章","登录后发布第一篇。",'<button class="small" onclick="goLogin()">登录写文章</button>'))+'</div>';
 }catch(e){document.getElementById("homeData").innerHTML='<div class="card">'+esc(e.message)+'</div>'}}
 function catSearch(c){document.getElementById("hq").value=c;homeSearch()}
 async function homeSearch(){var q=val("hq");var d=await api("/api/discover?q="+encodeURIComponent(q));
