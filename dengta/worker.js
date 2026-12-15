@@ -406,10 +406,10 @@ async function homeView(){document.getElementById("nav").style.display="none";
 var cats=[["生活","吃喝玩乐·日常"],["学习","课程·知识·技能"],["娱乐","视频·音乐·游戏"],["资讯","新闻·动态·文章"],["服务","工具·便民·办事"],["商家","店铺·品牌·推广"],["科技","AI·软件·互联网"],["福音","信仰·祝福·分享"]];
 v('<div class="hero"><h2>综合门户 · 万象汇一页</h2><p class="sub">不用登录先逛：分类、主页、文章全展示。登录后建你自己的专属网址。</p>'+
 '<div class="row"><input id="hq" placeholder="搜主页、商家、文章"><button onclick="homeSearch()">搜索</button></div></div>'+
-'<div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\''+c[0]+'\')">'+c[0]+'<span>'+c[1]+'</span></button>'}).join("")+'</div>'+
+'<div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')">'+c[0]+'<span>'+c[1]+'</span></button>'}).join("")+'</div>'+
 '<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
 '<div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account"><label>密码</label><input id="pw" type="password">'+
-'<button onclick="doLogin()">登录</button><button class="ghost" onclick="authView(\'register\')">注册新账号</button><button class="ghost" onclick="authView(\'reset\')">忘记密码</button></div>');
+'<button onclick="doLogin()">登录</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button></div>');
 try{var d=await api("/api/home");
 document.getElementById("homeData").innerHTML='<div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div>'+
 '<div class="card"><h2>热门主页</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div>'}).join(""):"暂无公开主页，注册后第一个建站就是你。")+'</div>'+
