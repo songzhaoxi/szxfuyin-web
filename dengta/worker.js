@@ -1,4 +1,4 @@
-// 《百川门户》综合门户建站（原《灯塔一页》更名，数据库表名保留兼容） — Cloudflare Worker + D1 单文件全栈
+// 《兆西门户》综合门户建站（原《灯塔一页》更名，数据库表名保留兼容） — Cloudflare Worker + D1 单文件全栈
 // 原创品牌与代码 © song。蒸馏 LinkStack / Linkwarden 的架构思路（AGPL-3.0），不复制其代码、品牌、界面素材。
 // 真账号（手机号+密码+恢复码）、真持久化（D1）、公开主页服务端渲染、链接点击与访问统计。
 
@@ -10,7 +10,7 @@ const THEMES = {
   "湖水青": ["#0f4c4c", "#a7e8e0", "#ffffff"],
   "米白简": ["#f5efe2", "#8a5a1e", "#2b2118"],
 };
-const RESERVED = new Set(["api","p","go","admin","login","register","discover","health","www","app","dengta","baichuan","portal"]);
+const RESERVED = new Set(["api","p","go","admin","login","register","discover","health","www","app","dengta","baichuan","qiming","tiangong","zhaoxi","portal"]);
 
 let schemaReady = false;
 async function ensureSchema(db) {
@@ -91,7 +91,7 @@ function publicPageHtml(page, links, posts, origin) {
     `<a class="post" href="${origin}/p/${esc(page.slug)}/a/${p.id}"><b>${esc(p.title)}</b><span>${new Date(p.created_at).toLocaleDateString("zh-CN")} · 阅读 ${p.views}</span></a>`).join("");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(page.title)} · 百川门户</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20128%20128%22%20role%3D%22img%22%20aria-label%3D%22%E7%99%BE%E5%B7%9D%E9%97%A8%E6%88%B7%E6%A0%87%E5%BF%97%22%3E%0A%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%230b3b5e%22/%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%230e7c86%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312a594%22/%3E%3C/linearGradient%3E%0A%3ClinearGradient%20id%3D%22gold%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffe29a%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22/%3E%3C/linearGradient%3E%3C/defs%3E%0A%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2230%22%20fill%3D%22url%28%23g%29%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2234%22%20r%3D%2211%22%20fill%3D%22url%28%23gold%29%22/%3E%0A%3Cpath%20d%3D%22M28%20108%20C28%2072%2042%2052%2064%2052%20C86%2052%20100%2072%20100%20108%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%229%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M18%2092%20C38%2084%2048%2096%2064%2088%20C80%2080%2090%2092%20110%2084%22%20fill%3D%22none%22%20stroke%3D%22%237fe7dc%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M18%20108%20C38%20100%2048%20112%2064%20104%20C80%2096%2090%20108%20110%20100%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M64%2052%20V88%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22%20opacity%3D%22.9%22/%3E%0A%3C/svg%3E">
+<title>${esc(page.title)} · 兆西门户</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20128%20128%22%20role%3D%22img%22%20aria-label%3D%22%E5%85%86%E8%A5%BF%E9%97%A8%E6%88%B7%E6%A0%87%E5%BF%97%22%3E%0A%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%230b1e3f%22/%3E%3Cstop%20offset%3D%22.6%22%20stop-color%3D%22%23123a6d%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230e7c86%22/%3E%3C/linearGradient%3E%0A%3ClinearGradient%20id%3D%22gold%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fff3b0%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22/%3E%3C/linearGradient%3E%3C/defs%3E%0A%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2230%22%20fill%3D%22url%28%23g%29%22/%3E%0A%3Ccircle%20cx%3D%2288%22%20cy%3D%2234%22%20r%3D%2213%22%20fill%3D%22url%28%23gold%29%22/%3E%0A%3Cpath%20d%3D%22M34%2034%20H82%20L46%2076%20H94%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M24%20112%20C24%2094%2040%2086%2064%2086%20C88%2086%20104%2094%20104%20112%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%229%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M14%20112%20H114%22%20stroke%3D%22%237fe7dc%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22/%3E%0A%3C/svg%3E">
 <meta name="description" content="${esc(page.subtitle || page.intro || page.title)}">
 <meta property="og:title" content="${esc(page.title)}"><meta property="og:description" content="${esc(page.subtitle)}">
 <style>body{margin:0;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:${bg};color:${fg};font-size:19px;line-height:1.6}
@@ -108,7 +108,7 @@ footer a{color:${accent}}</style></head><body><main>
 <h1>${esc(page.title)}</h1>${page.subtitle ? `<div class="sub">${esc(page.subtitle)}</div>` : ""}
 ${page.intro ? `<div class="intro">${esc(page.intro)}</div>` : ""}
 ${linkHtml}${posts.length ? `<h2>文章</h2>${postHtml}` : ""}
-<footer>由 <a href="${origin}/">百川门户 Baichuan</a> 建站 · © song</footer></main></body></html>`;
+<footer>由 <a href="${origin}/">兆西门户 Zhaoxi</a> 建站 · © song</footer></main></body></html>`;
 }
 function articleHtml(page, post, origin) {
   const [bg, accent, fg] = THEMES[page.theme] || THEMES["深海金"];
@@ -131,7 +131,7 @@ export default {
     if (!db) return fail("数据库未绑定", 500);
     await ensureSchema(db);
 
-    if (path === "/api/health") return json({ ok: true, app: "百川门户", brand: "Baichuan Portal", slogan: "百川汇一页，万象进一门", themes: Object.keys(THEMES), time: Date.now() });
+    if (path === "/api/health") return json({ ok: true, app: "兆西门户", brand: "Zhaoxi Portal", slogan: "兆西开一门，万象汇一页", themes: Object.keys(THEMES), time: Date.now() });
     if (path === "/" && req.method === "GET")
       return new Response(APP_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
 
@@ -338,7 +338,7 @@ export default {
 };
 
 const APP_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>百川门户 · 百川汇一页，万象进一门</title><meta name="description" content="百川门户综合建站：个人、商家、生活、学习、娱乐、资讯、服务，一页汇聚你的链接与文章。"><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20128%20128%22%20role%3D%22img%22%20aria-label%3D%22%E7%99%BE%E5%B7%9D%E9%97%A8%E6%88%B7%E6%A0%87%E5%BF%97%22%3E%0A%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%230b3b5e%22/%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%230e7c86%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312a594%22/%3E%3C/linearGradient%3E%0A%3ClinearGradient%20id%3D%22gold%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ffe29a%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22/%3E%3C/linearGradient%3E%3C/defs%3E%0A%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2230%22%20fill%3D%22url%28%23g%29%22/%3E%0A%3Ccircle%20cx%3D%2264%22%20cy%3D%2234%22%20r%3D%2211%22%20fill%3D%22url%28%23gold%29%22/%3E%0A%3Cpath%20d%3D%22M28%20108%20C28%2072%2042%2052%2064%2052%20C86%2052%20100%2072%20100%20108%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%229%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M18%2092%20C38%2084%2048%2096%2064%2088%20C80%2080%2090%2092%20110%2084%22%20fill%3D%22none%22%20stroke%3D%22%237fe7dc%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M18%20108%20C38%20100%2048%20112%2064%20104%20C80%2096%2090%20108%20110%20100%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M64%2052%20V88%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%227%22%20stroke-linecap%3D%22round%22%20opacity%3D%22.9%22/%3E%0A%3C/svg%3E">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>兆西门户 · 兆西开一门，万象汇一页</title><meta name="description" content="兆西门户综合建站：个人、商家、生活、学习、娱乐、资讯、服务，一页汇聚你的链接与文章。"><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20128%20128%22%20role%3D%22img%22%20aria-label%3D%22%E5%85%86%E8%A5%BF%E9%97%A8%E6%88%B7%E6%A0%87%E5%BF%97%22%3E%0A%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%230b1e3f%22/%3E%3Cstop%20offset%3D%22.6%22%20stop-color%3D%22%23123a6d%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230e7c86%22/%3E%3C/linearGradient%3E%0A%3ClinearGradient%20id%3D%22gold%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fff3b0%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23f2a93b%22/%3E%3C/linearGradient%3E%3C/defs%3E%0A%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2230%22%20fill%3D%22url%28%23g%29%22/%3E%0A%3Ccircle%20cx%3D%2288%22%20cy%3D%2234%22%20r%3D%2213%22%20fill%3D%22url%28%23gold%29%22/%3E%0A%3Cpath%20d%3D%22M34%2034%20H82%20L46%2076%20H94%22%20fill%3D%22none%22%20stroke%3D%22%23ffffff%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M24%20112%20C24%2094%2040%2086%2064%2086%20C88%2086%20104%2094%20104%20112%22%20fill%3D%22none%22%20stroke%3D%22url%28%23gold%29%22%20stroke-width%3D%229%22%20stroke-linecap%3D%22round%22/%3E%0A%3Cpath%20d%3D%22M14%20112%20H114%22%20stroke%3D%22%237fe7dc%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22/%3E%0A%3C/svg%3E">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
 background:#0b2a4a;color:#fff;font-size:19px;line-height:1.6}
@@ -358,8 +358,8 @@ nav button.on{color:#f2c14e}.item{border-top:1px solid rgba(255,255,255,.25);pad
 a{color:#f2c14e}.stat{display:flex;gap:10px}.stat div{flex:1;text-align:center;background:rgba(255,255,255,.08);
 border-radius:14px;padding:12px}.stat b{display:block;font-size:30px;color:#f2c14e}
 </style></head><body><main>
-<div class="brand"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="百川门户标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b3b5e"/><stop offset=".55" stop-color="#0e7c86"/><stop offset="1" stop-color="#12a594"/></linearGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe29a"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="64" cy="34" r="11" fill="url(#gold)"/><path d="M28 108 C28 72 42 52 64 52 C86 52 100 72 100 108" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/><path d="M18 92 C38 84 48 96 64 88 C80 80 90 92 110 84" fill="none" stroke="#7fe7dc" stroke-width="7" stroke-linecap="round"/><path d="M18 108 C38 100 48 112 64 104 C80 96 90 108 110 100" fill="none" stroke="url(#gold)" stroke-width="7" stroke-linecap="round"/><path d="M64 52 V88" stroke="#ffffff" stroke-width="7" stroke-linecap="round" opacity=".9"/></svg></span><div><h1>百川<span class="gold">门户</span></h1><div class="en">BAICHUAN PORTAL</div></div></div>
-<div class="sub">百川汇一页，万象进一门。个人、商家、生活、学习、娱乐、资讯、服务综合门户：专属网址、重要链接、文章发布，手机上就能管。</div>
+<div class="brand"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="兆西门户标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1e3f"/><stop offset=".6" stop-color="#123a6d"/><stop offset="1" stop-color="#0e7c86"/></linearGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="88" cy="34" r="13" fill="url(#gold)"/><path d="M34 34 H82 L46 76 H94" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 112 C24 94 40 86 64 86 C88 86 104 94 104 112" fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="round"/><path d="M14 112 H114" stroke="#7fe7dc" stroke-width="6" stroke-linecap="round"/></svg></span><div><h1>兆西<span class="gold">门户</span></h1><div class="en">ZHAOXI PORTAL</div></div></div>
+<div class="sub">兆西开一门，万象汇一页。个人、商家、生活、学习、娱乐、资讯、服务综合门户：专属网址、重要链接、文章发布，手机上就能管。</div>
 <div id="msg" class="msg"></div><div id="view"></div>
 </main>
 <nav id="nav" style="display:none">
@@ -386,7 +386,7 @@ if(mode==="reset"){v('<div class="card"><h2>用恢复码找回密码</h2>'+
 '<label>恢复码（注册时给你的那串）</label><input id="code">'+
 '<label>新密码（至少6位）</label><input id="pw" type="password">'+
 '<button onclick="doReset()">重置密码</button><button class="ghost" onclick="authView(\\'login\\')">返回登录</button></div>');return}
-if(mode==="register"){v('<div class="card"><h2>注册百川门户</h2>'+
+if(mode==="register"){v('<div class="card"><h2>注册兆西门户</h2>'+
 '<label>名字</label><input id="name"><label>手机号</label><input id="phone" inputmode="numeric">'+
 '<label>邮箱（可选，也能用来登录）</label><input id="email">'+
 '<label>密码（至少6位）</label><input id="pw" type="password">'+

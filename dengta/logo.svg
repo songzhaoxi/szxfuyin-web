@@ -1,10 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="百川门户标志">
-<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b3b5e"/><stop offset=".55" stop-color="#0e7c86"/><stop offset="1" stop-color="#12a594"/></linearGradient>
-<linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe29a"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="兆西门户标志">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1e3f"/><stop offset=".6" stop-color="#123a6d"/><stop offset="1" stop-color="#0e7c86"/></linearGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs>
 <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/>
-<circle cx="64" cy="34" r="11" fill="url(#gold)"/>
-<path d="M28 108 C28 72 42 52 64 52 C86 52 100 72 100 108" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
-<path d="M18 92 C38 84 48 96 64 88 C80 80 90 92 110 84" fill="none" stroke="#7fe7dc" stroke-width="7" stroke-linecap="round"/>
-<path d="M18 108 C38 100 48 112 64 104 C80 96 90 108 110 100" fill="none" stroke="url(#gold)" stroke-width="7" stroke-linecap="round"/>
-<path d="M64 52 V88" stroke="#ffffff" stroke-width="7" stroke-linecap="round" opacity=".9"/>
+<circle cx="88" cy="34" r="13" fill="url(#gold)"/>
+<path d="M34 34 H82 L46 76 H94" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M24 112 C24 94 40 86 64 86 C88 86 104 94 104 112" fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="round"/>
+<path d="M14 112 H114" stroke="#7fe7dc" stroke-width="6" stroke-linecap="round"/>
 </svg>

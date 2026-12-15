@@ -1,4 +1,4 @@
--- 《百川门户》建表 SQL（原创 © song）。worker.js 首次请求会自动建表，此文件供手动预建/核对。
+-- 《兆西门户》建表 SQL（原创 © song）。worker.js 首次请求会自动建表，此文件供手动预建/核对。
 -- 只新增 dengta_* 表，不动星聊/星视现有数据。
 CREATE TABLE IF NOT EXISTS dengta_users (
   id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE NOT NULL, email TEXT DEFAULT '',
