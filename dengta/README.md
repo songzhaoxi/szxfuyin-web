@@ -1,9 +1,10 @@
-# 《灯塔一页》个人门户建站 v1.0（服务器版）
+# 《百川门户》综合门户建站 v1.1（服务器版）
+
+**品牌**：百川门户 · BAICHUAN PORTAL，口号「百川汇一页，万象进一门」。原创 logo 见 `logo.svg`（三川汇聚成门、金色朝阳，© song）。原名《灯塔一页》，2026-12-15 按 song 要求更名换标；数据库表名与登录令牌键保留兼容，已注册账号不受影响。
 
 原创品牌与代码 © song。品牌名按 song 2026-12-14 要求多样化，不再用「星什么」。
 
-一句话：任何人注册后，一页建好自己的门户网站——专属网址（如 `dengta.szxfuyin.com/p/fuyin`）、
-重要链接集中展示、文章发布、访问与点击统计，手机大字体管理，适合个人、教会、小店、个体户对外发一个地址。
+一句话：综合门户，任何人注册后一页建好自己的网站——专属网址、重要链接集中展示、文章发布、访问与点击统计，手机大字体管理，适合个人、商家、生活、学习、娱乐、资讯、服务等各种分类对外发一个地址。福音只是其中一个分类，不是专属。
 
 ## 蒸馏来源（只参考架构，不复制代码）
 
@@ -12,7 +13,7 @@
 | LinkStack（github.com/LinkStackOrg/LinkStack，3990★，2026-12-14 仍在更新） | AGPL-3.0 | 个人主页单页模型、链接列表排序/启停、主题换装、公开页与管理后台分离 |
 | Linkwarden（github.com/linkwarden/linkwarden，20701★，2026-12-14 仍在更新） | AGPL-3.0 | 链接收藏的数据模型、标签/搜索组织方式、协作与归档边界认知 |
 
-两者都是 AGPL-3.0：直接复制代码会强制本产品也按 AGPL 开源，所以《灯塔一页》全部原创实现，
+两者都是 AGPL-3.0：直接复制代码会强制本产品也按 AGPL 开源，所以《百川门户》全部原创实现，
 只学架构思路，不含对方代码、品牌、界面素材。在其之上原创增加了：文章发布、链接点击统计、
 主页访问统计、发现/搜索公开主页、手机号+恢复码账号体系。
 
@@ -37,16 +38,14 @@
 | `test.mjs` | 本地真测试：SQLite 模拟 D1 跑通注册→建站→链接→文章→公开访问→统计→找回密码 |
 | `package.json` | `npm test` 跑测试 |
 
-## 部署（需 song 单独批准后执行，今天未发布、未花钱）
+## 部署（已上线免费 workers.dev，未花钱）
 
 ```bash
 cd dengta-server
 wrangler deploy   # 用 song 已登录的 Cloudflare；只新增 dengta-server Worker
 ```
 
-然后绑自定义域 `dengta.szxfuyin.com`（或取消 wrangler.toml 里 routes 两行注释再 deploy）。
-不动 szxfuyin.com、星聊、星视和其它 Worker。部署后打开 `https://dengta.szxfuyin.com/api/health`
-看到 `{"ok":true,"app":"灯塔一页",...}` 就是通了，家人朋友手机打开网址注册就能建自己的主页。
+只用免费 workers.dev 地址 https://dengta-server.zanmeishangdi88.workers.dev/ ，不绑定 szxfuyin.com（song 2026-12-15 决定）。打开 `/api/health` 看到 `{"ok":true,"app":"百川门户",...}` 就是通了。
 
 ## 真实边界（实话）
 
