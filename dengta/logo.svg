@@ -1,13 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NovaGate 新星智门标志">
-<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#050816"/><stop offset=".55" stop-color="#14265e"/><stop offset="1" stop-color="#0e7490"/></linearGradient>
-<radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".35" stop-color="#67e8f9" stop-opacity=".55"/><stop offset="1" stop-color="#67e8f9" stop-opacity="0"/></radialGradient>
-<linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".5" stop-color="#67e8f9"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs>
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#02040f"/><stop offset=".55" stop-color="#0a1e4a"/><stop offset="1" stop-color="#123a7d"/></linearGradient>
+<radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".3" stop-color="#7dd3fc" stop-opacity=".6"/><stop offset=".65" stop-color="#f2a93b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a93b" stop-opacity="0"/></radialGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff7cc"/><stop offset=".5" stop-color="#f2c14e"/><stop offset="1" stop-color="#d97706"/></linearGradient>
+<linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#bae6fd"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs>
 <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/>
-<circle cx="64" cy="52" r="40" fill="url(#halo)"/>
-<ellipse cx="64" cy="52" rx="46" ry="16" fill="none" stroke="#67e8f9" stroke-width="3" opacity=".85" transform="rotate(-18 64 52)"/>
-<ellipse cx="64" cy="52" rx="46" ry="16" fill="none" stroke="#f2a93b" stroke-width="2.5" opacity=".8" transform="rotate(24 64 52)"/>
-<path d="M64 16 L71 45 L100 52 L71 59 L64 88 L57 59 L28 52 L57 45 Z" fill="url(#nova)"/>
-<circle cx="64" cy="52" r="7" fill="#ffffff"/>
-<path d="M26 114 C26 96 42 88 64 88 C86 88 102 96 102 114" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
-<path d="M16 114 H112" stroke="#67e8f9" stroke-width="5" stroke-linecap="round"/>
+<circle cx="24" cy="26" r="2" fill="#fff"/><circle cx="104" cy="22" r="2.4" fill="#fff"/><circle cx="112" cy="58" r="1.8" fill="#bae6fd"/><circle cx="16" cy="66" r="1.8" fill="#bae6fd"/>
+<circle cx="64" cy="56" r="44" fill="url(#halo)"/>
+<circle cx="64" cy="56" r="40" fill="none" stroke="url(#gold)" stroke-width="7"/>
+<circle cx="64" cy="56" r="40" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="10 14" opacity=".9"/>
+<path d="M64 18 L72 48 L102 56 L72 64 L64 94 L56 64 L26 56 L56 48 Z" fill="url(#nova)"/>
+<circle cx="64" cy="56" r="8" fill="#ffffff"/>
+<path d="M30 116 C30 102 44 96 64 96 C84 96 98 102 98 116" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/>
+<path d="M18 116 H110" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/>
 </svg>
