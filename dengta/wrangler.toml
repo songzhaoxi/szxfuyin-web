@@ -1,0 +1,15 @@
+name = "dengta-server"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xingliao-db"
+database_id = "ff89f0ce-c46e-4bab-9f2c-bb46eab70852"
+
+[[routes]]
+pattern = "dengta.szxfuyin.com"
+custom_domain = true
+
+[vars]
+APP_NAME = "灯塔一页"

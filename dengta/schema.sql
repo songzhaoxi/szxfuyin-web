@@ -1,0 +1,18 @@
+-- 《灯塔一页》建表 SQL（原创 © song）。worker.js 首次请求会自动建表，此文件供手动预建/核对。
+-- 只新增 dengta_* 表，不动星聊/星视现有数据。
+CREATE TABLE IF NOT EXISTS dengta_users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE NOT NULL, email TEXT DEFAULT '',
+  name TEXT NOT NULL, pass_hash TEXT NOT NULL, salt TEXT NOT NULL, recovery_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dengta_sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dengta_pages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE NOT NULL, slug TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL, subtitle TEXT DEFAULT '', intro TEXT DEFAULT '', theme TEXT DEFAULT '深海金',
+  published INTEGER DEFAULT 1, views INTEGER DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dengta_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, page_id INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+  note TEXT DEFAULT '', sort INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, clicks INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS dengta_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, page_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  published INTEGER DEFAULT 1, views INTEGER DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
