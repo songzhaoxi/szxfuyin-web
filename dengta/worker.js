@@ -1,5 +1,5 @@
 // 《NovaGate 新星智门》综合门户建站（原《灯塔一页》更名，数据库表名保留兼容） — Cloudflare Worker + D1 单文件全栈
-// 原创品牌与代码 © song。蒸馏 LinkStack / Linkwarden 的架构思路（AGPL-3.0），不复制其代码、品牌、界面素材。
+// 原创品牌与代码 © song。蒸馏 Glance(AGPL-3.0)/Homepage(GPL-3.0)/Dashy(MIT)/Homarr(Apache-2.0)/LinkStack(AGPL-3.0) 整套模板板块插件架构，不复制其代码、品牌、界面素材。
 // 真账号（手机号+密码+恢复码）、真持久化（D1）、公开主页服务端渲染、链接点击与访问统计。
 
 const THEMES = {
@@ -394,6 +394,11 @@ nav button.on{color:#f2c14e}.item{border-top:1px solid rgba(255,255,255,.25);pad
 .item b{font-size:21px}.muted{opacity:.82;font-size:16px}.msg{white-space:pre-wrap;color:#ffe9a8;font-size:18px}
 a{color:#f2c14e}.stat{display:flex;gap:10px}.stat div{flex:1;text-align:center;background:rgba(255,255,255,.08);
 border-radius:14px;padding:12px}.stat b{display:block;font-size:30px;color:#f2c14e}body{font-size:21px;background:radial-gradient(900px 500px at 50% -100px,#1d4e89,#071d33)}h2{font-size:30px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.cat,.plat{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border:1px solid rgba(242,193,78,.5);border-radius:18px;padding:18px;font-size:23px;font-weight:800;color:#fff;text-decoration:none}.cat span{display:block;font-size:17px;font-weight:400;opacity:.85}.plat{text-align:center;font-size:20px;padding:16px 6px}.hero{text-align:center;padding:18px 0}.hero .logo{width:120px;height:120px;margin:auto}.hero h1{font-size:46px}
+.topnav{display:flex;gap:8px;overflow:auto;padding:12px 2px;position:sticky;top:0;background:rgba(7,29,51,.92);z-index:8}
+.topnav a{flex:0 0 auto;color:#fff;text-decoration:none;font-weight:800;font-size:19px;padding:10px 16px;border:1px solid rgba(125,211,252,.4);border-radius:999px}
+.tpl{border-radius:20px;padding:18px;color:#fff;min-height:150px;border:2px solid rgba(255,255,255,.35)}
+.tpl b{font-size:26px}.plugin{background:rgba(255,255,255,.09);border:1px solid rgba(125,211,252,.35);border-radius:20px;padding:18px}
+.plugin b{font-size:24px}.onbtn{background:#22c55e!important;color:#fff!important}
 </style></head><body><main>
 <div class="brand"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NovaGate 新星智门标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#02040f"/><stop offset=".55" stop-color="#0a1e4a"/><stop offset="1" stop-color="#123a7d"/></linearGradient><radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".3" stop-color="#7dd3fc" stop-opacity=".6"/><stop offset=".65" stop-color="#f2a93b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a93b" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff7cc"/><stop offset=".5" stop-color="#f2c14e"/><stop offset="1" stop-color="#d97706"/></linearGradient><linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#bae6fd"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="24" cy="26" r="2" fill="#fff"/><circle cx="104" cy="22" r="2.4" fill="#fff"/><circle cx="112" cy="58" r="1.8" fill="#bae6fd"/><circle cx="16" cy="66" r="1.8" fill="#bae6fd"/><circle cx="64" cy="56" r="44" fill="url(#halo)"/><circle cx="64" cy="56" r="40" fill="none" stroke="url(#gold)" stroke-width="7"/><circle cx="64" cy="56" r="40" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="10 14" opacity=".9"/><path d="M64 18 L72 48 L102 56 L72 64 L64 94 L56 64 L26 56 L56 48 Z" fill="url(#nova)"/><circle cx="64" cy="56" r="8" fill="#ffffff"/><path d="M30 116 C30 102 44 96 64 96 C84 96 98 102 98 116" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/><path d="M18 116 H110" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/></svg></span><div><h1>NovaGate <span class="gold">新星智门</span></h1><div class="en">NOVAGATE</div></div></div>
 <div class="sub">新星开智门，万象汇一页。个人、商家、生活、学习、娱乐、资讯、服务综合门户：专属网址、重要链接、文章发布，手机上就能管。</div>
@@ -419,21 +424,47 @@ function v(html){document.getElementById("view").innerHTML=html}
 
 function platformGrid(){var ps=[["github","GitHub","G"],["google","Google","G"],["wechat","微信","微"],["douyin","抖音","抖"],["qq","QQ","Q"],["weibo","微博","博"],["x","X","X"],["facebook","Facebook","f"],["xiaohongshu","小红书","红"],["xigua","西瓜视频","瓜"]];
 return '<div class="sect"><h2>各大平台登录</h2></div><div class="card"><div class="grid">'+ps.map(function(x){return '<a class="plat" href="/api/auth/oauth/'+x[0]+'"><i>'+x[2]+'</i>'+x[1]+'</a>'}).join("")+'</div><p class="muted">配置免费永久密钥的平台真跳转登录；未开通的点开如实提示待开通，不假登录。手机号、邮箱也能直接登录。</p></div>'}
+
+function tplSection(){var t=[["深海金","#0b2a4a","#f2c14e","大气科技 · 商家个人"],["葡萄紫","#3b2a5d","#e3c8ff","时尚娱乐 · 创作者"],["湖水青","#0f4c4c","#a7e8e0","清新生活 · 服务"],["砖红暖","#6d2b23","#ffd9a0","温暖餐饮 · 店铺"],["橄榄绿","#2f4a2a","#d9e6a3","自然健康 · 农产"],["米白简","#f5efe2","#8a5a1e","简约名片 · 办公"]];
+return '<div class="sect" id="templates"><h2>整套模板</h2></div><div class="grid">'+t.map(function(x){return '<div class="tpl" style="background:linear-gradient(145deg,'+x[1]+',#071d33)"><b style="color:'+x[2]+'">'+x[0]+'</b><p>'+x[3]+'</p><button class="small" onclick="applyTpl(\\''+x[0]+'\\',\\''+x[1]+'\\')">使用模板</button></div>'}).join("")+'</div><p class="muted">模板含首页、分类、链接、文章、主题整套板块；登录后保存到你的主页。</p>'}
+function applyTpl(n,bg){document.body.style.background=bg;store.set("nova_tpl",n);say("已切换模板："+n+"，登录后在我的主页保存主题")}
+var PLUGINS=[["clock","实时时钟","大字体时钟日期"],["calendar","日历","本月日历"],["todo","待办清单","本地保存待办"],["notes","备忘录","本地保存笔记"],["calc","计算器","快速计算"],["quote","每日一句","综合励志语"],["weather","天气入口","查全国天气"],["countdown","倒计时","重要日子倒数"]];
+function installed(){try{return JSON.parse(store.get("nova_plugins")||'["clock","todo"]')}catch(e){return["clock"]}}
+function pluginSection(){var ins=installed();
+return '<div class="sect" id="plugins"><h2>插件市场 · 小部件</h2></div><div id="widgets">'+ins.map(widgetHtml).join("")+'</div><div class="grid">'+PLUGINS.map(function(x){var on=ins.indexOf(x[0])>=0;return '<div class="plugin"><b>'+x[1]+'</b><p class="muted">'+x[2]+'</p><button class="small '+(on?"onbtn":"")+'" onclick="togglePlugin(\\''+x[0]+'\\')">'+(on?"已安装 · 卸载":"安装插件")+'</button></div>'}).join("")+'</div>'}
+function togglePlugin(id){var ins=installed();var i=ins.indexOf(id);if(i>=0)ins.splice(i,1);else ins.push(id);store.set("nova_plugins",JSON.stringify(ins));homeView().then(function(){document.getElementById("plugins").scrollIntoView()})}
+function widgetHtml(id){var now=new Date();
+if(id==="clock")return '<div class="card"><h2 id="clk">'+now.toLocaleTimeString("zh-CN")+'</h2><p>'+now.toLocaleDateString("zh-CN",{weekday:"long",year:"numeric",month:"long",day:"numeric"})+'</p></div>';
+if(id==="calendar"){var y=now.getFullYear(),m=now.getMonth(),first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate(),h='<div class="card"><h2>'+y+'年'+(m+1)+'月</h2><div class="grid" style="grid-template-columns:repeat(7,1fr);text-align:center">';for(var i=0;i<first;i++)h+='<span></span>';for(var d=1;d<=days;d++)h+='<span style="'+(d===now.getDate()?"background:#f2c14e;color:#071d33;border-radius:50%;font-weight:900":"")+'">'+d+'</span>';return h+'</div></div>'}
+if(id==="todo")return '<div class="card"><h2>待办清单</h2><div class="row"><input id="todoIn" placeholder="写一件要做的事"><button onclick="addTodo()">添加</button></div><div id="todoList">'+todoHtml()+'</div></div>';
+if(id==="notes")return '<div class="card"><h2>备忘录</h2><textarea id="noteTx" placeholder="随手记，自动保存在本机" oninput="store.set(\\'nova_note\\',this.value)">'+esc(store.get("nova_note")||"")+'</textarea></div>';
+if(id==="calc")return '<div class="card"><h2>计算器</h2><div class="row"><input id="calcIn" placeholder="如 128*36+50"><button onclick="doCalc()">计算</button></div><h2 id="calcOut"></h2></div>';
+if(id==="quote"){var q=["一扇智门，汇聚全部世界。","今天也要向前一步。","把重要的事，放在一页里。","综合万象，连接你我。"];return '<div class="card"><h2>每日一句</h2><p style="font-size:26px">'+q[now.getDate()%q.length]+'</p></div>'}
+if(id==="weather")return '<div class="card"><h2>天气</h2><a href="https://www.weather.com.cn/" target="_blank" rel="noopener">打开天气预报查全国城市 →</a></div>';
+if(id==="countdown"){var end=new Date(now.getFullYear(),11,31);var left=Math.ceil((end-now)/864e5);return '<div class="card"><h2>倒计时</h2><p style="font-size:28px">距今年结束还有 <b class="gold">'+left+'</b> 天</p></div>'}
+return ""}
+function todoHtml(){var t=[];try{t=JSON.parse(store.get("nova_todo")||"[]")}catch(e){}return t.length?t.map(function(x,i){return '<div class="item"><b>'+esc(x)+'</b> <button class="small ghost" onclick="delTodo('+i+')">完成</button></div>'}).join(""):'<p class="muted">暂无待办</p>'}
+function addTodo(){var v=val("todoIn");if(!v)return;var t=[];try{t=JSON.parse(store.get("nova_todo")||"[]")}catch(e){}t.push(v);store.set("nova_todo",JSON.stringify(t));document.getElementById("todoList").innerHTML=todoHtml()}
+function delTodo(i){var t=JSON.parse(store.get("nova_todo")||"[]");t.splice(i,1);store.set("nova_todo",JSON.stringify(t));document.getElementById("todoList").innerHTML=todoHtml()}
+function doCalc(){try{var v=val("calcIn");if(!/^[0-9+*/.() -]+$/.test(v))throw 0;document.getElementById("calcOut").textContent="= "+Function("return ("+v+")")()}catch(e){document.getElementById("calcOut").textContent="算式不对"}}
+function settingsSection(){return '<div class="sect" id="settings"><h2>主题设置</h2></div><div class="card"><p>字体大小</p><button onclick="setFont(19)">标准</button><button onclick="setFont(21)">大字体</button><button onclick="setFont(24)">特大</button><p>当前模板：'+esc(store.get("nova_tpl")||"深海金")+'</p></div>'}
+function setFont(n){document.body.style.fontSize=n+"px";store.set("nova_font",n);say("字体已调为 "+n)}
+
 async function homeView(){document.getElementById("nav").style.display="none";
 var cats=[["生活","家","吃喝玩乐 · 日常好物 · 同城服务"],["学习","学","课程知识 · 技能成长 · 读书"],["娱乐","乐","视频音乐 · 游戏 · 影视"],["资讯","讯","新闻动态 · 文章 · 热点"],["服务","服","便民工具 · 办事 · 查询"],["商家","商","店铺品牌 · 推广 · 名片"],["科技","科","AI软件 · 互联网 · 智能"],["福音","恩","信仰祝福 · 分享 · 敬拜"]];
 var quick=[["星聊","聊天 · 朋友圈 · 通话","https://xingliao.szxfuyin.com/"],["星视","短视频 · 全球推流","https://xingshi.szxfuyin.com/"],["福音传递爱","主站 · 博客 · 直播","https://szxfuyin.com/"],["马斯克动态","火箭 · 星舰 · Tesla","https://spacexsidragon.com/"],["天气预报","查天气 · 出行参考","https://www.weather.com.cn/"],["地图导航","找地点 · 查路线","https://map.baidu.com/"],["在线翻译","中英互译 · 多语言","https://fanyi.baidu.com/"],["GitHub","全球开源 · 开发灵感","https://github.com/"]];
 var now=new Date();var week=["日","一","二","三","四","五","六"][now.getDay()];
-v('<section class="hero"><span class="badge">综合门户 · 万象汇一页</span><h2>一扇智门<br>汇聚你的<span class="gold">全部世界</span></h2><p class="sub">个人主页、商家名片、生活学习、娱乐资讯、科技服务——不用登录先逛，登录后免费建你自己的专属网址。</p>'+
+v('<div class="topnav"><a href="#templates">模板</a><a href="#plugins">插件</a><a href="#settings">设置</a><a href="#login">登录</a><a href="#cats">分类</a></div><section class="hero"><span class="badge">综合门户 · 万象汇一页</span><h2>一扇智门<br>汇聚你的<span class="gold">全部世界</span></h2><p class="sub">个人主页、商家名片、生活学习、娱乐资讯、科技服务——不用登录先逛，登录后免费建你自己的专属网址。</p>'+
 '<div class="row"><input id="hq" placeholder="搜主页、商家、文章、分类"><button onclick="homeSearch()">搜索</button></div>'+
 '<div class="hot"><button onclick="catSearch(\\'生活\\')">生活</button><button onclick="catSearch(\\'科技\\')">科技</button><button onclick="catSearch(\\'商家\\')">商家</button><button onclick="catSearch(\\'福音\\')">福音</button><button onclick="authView(\\'register\\')">免费建站</button></div></section>'+
 '<div class="widgets"><div class="widget"><b>'+(now.getMonth()+1)+'月'+now.getDate()+'日</b><br>星期'+week+' · 今日门户</div><div class="widget"><b>8大分类</b><br>生活到科技全覆盖</div><div class="widget"><b>10平台</b><br>各大平台登录入口</div><div class="widget"><b>免费建站</b><br>专属网址 · 文章链接</div></div>'+
 '<div class="sect"><h2>综合分类</h2></div><div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')"><i>'+c[1]+'</i><br>'+c[0]+'<span>'+c[2]+'</span></button>'}).join("")+'</div>'+
 '<div class="sect"><h2>精选直达</h2></div><div class="quick">'+quick.map(function(q){return '<a href="'+q[2]+'" target="_blank" rel="noopener">'+q[0]+'<span>'+q[1]+'</span></a>'}).join("")+'</div>'+
-'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
+tplSection()+pluginSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
 '<div class="sect"><h2>登录 / 注册</h2></div><div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
 '<button onclick="doLogin()">登录进入</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button><p class="muted">注册即建站：专属网址、链接管理、文章发布、访问统计，手机上就能管。恢复码找回密码，不花钱。</p></div>'+
 '<p class="muted" style="text-align:center">NovaGate 新星智门 · © song · 架构蒸馏 Glance / Homepage / Dashy / Homarr，只学板块不复制代码品牌</p>');
-try{var d=await api("/api/home");
+setInterval(function(){var e=document.getElementById("clk");if(e)e.textContent=new Date().toLocaleTimeString("zh-CN")},1000);try{var d=await api("/api/home");
 document.getElementById("homeData").innerHTML='<div class="sect"><h2>门户动态</h2></div><div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div>'+
 '<div class="card"><h2>热门主页</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div>'}).join(""):"暂无公开主页，注册后第一个建站就是你。")+'</div>'+
 '<div class="card"><h2>最新文章</h2>'+(d.posts.length?d.posts.map(function(p){return '<div class="item"><b>'+esc(p.title)+'</b><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div>'}).join(""):"暂无文章，登录后发布第一篇。")+'</div>';
