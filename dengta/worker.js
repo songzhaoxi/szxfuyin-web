@@ -206,6 +206,25 @@ export default {
       const posts = (await db.prepare("SELECT * FROM dengta_posts WHERE page_id=? AND published=1 ORDER BY created_at DESC").bind(page.id).all()).results;
       return new Response(publicPageHtml(page, links, posts, url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
     }
+    if (path === "/api/home" && req.method === "GET") {
+      const pages=(await db.prepare("SELECT slug,title,subtitle,theme,views FROM dengta_pages WHERE published=1 ORDER BY views DESC,updated_at DESC LIMIT 12").all()).results;
+      const posts=(await db.prepare(`SELECT p.title,p.views,p.created_at,g.slug,g.title AS page_title FROM dengta_posts p JOIN dengta_pages g ON g.id=p.page_id WHERE p.published=1 AND g.published=1 ORDER BY p.created_at DESC LIMIT 12`).all()).results;
+      const c=await db.prepare("SELECT (SELECT COUNT(*) FROM dengta_pages WHERE published=1) pages,(SELECT COUNT(*) FROM dengta_posts WHERE published=1) posts,(SELECT COUNT(*) FROM dengta_users) users").first();
+      return json({ok:true,pages,posts,stats:c,categories:["生活","学习","娱乐","资讯","服务","商家","科技","福音"]});
+    }
+    const oauthMatch=path.match(/^\/api\/auth\/oauth\/(github|google|wechat|douyin|qq|weibo|x|facebook|xiaohongshu|xigua)$/);
+    if(oauthMatch && req.method==="GET"){
+      const plat=oauthMatch[1];
+      const cid=env[plat.toUpperCase()+"_CLIENT_ID"];
+      if((plat==="github"||plat==="google")&&cid){
+        const redir=url.origin+"/api/auth/oauth/"+plat+"/callback";
+        const target=plat==="github"
+          ? "https://github.com/login/oauth/authorize?client_id="+encodeURIComponent(cid)+"&redirect_uri="+encodeURIComponent(redir)+"&scope=read:user%20user:email"
+          : "https://accounts.google.com/o/oauth2/v2/auth?client_id="+encodeURIComponent(cid)+"&redirect_uri="+encodeURIComponent(redir)+"&response_type=code&scope=openid%20email%20profile";
+        return Response.redirect(target,302);
+      }
+      return new Response("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><body style='font-family:system-ui;background:#0b2a4a;color:#fff;font-size:22px;padding:28px;line-height:1.7'><h1>"+plat+" 登录待开通</h1><p>需在该平台申请免费永久密钥并配置后才能真登录，当前不假登录。请先用手机号+密码或邮箱登录。</p><a style='color:#f2c14e' href='/'>返回 NovaGate 新星智门</a></body>",{headers:{"content-type":"text/html; charset=utf-8"}});
+    }
     if (path === "/api/discover" && req.method === "GET") {
       const q = "%" + (url.searchParams.get("q") || "").trim() + "%";
       const rows = (await db.prepare(
@@ -357,7 +376,7 @@ nav button{flex:1;background:none;color:#fff;border-radius:0;margin:0;padding:15
 nav button.on{color:#f2c14e}.item{border-top:1px solid rgba(255,255,255,.25);padding:12px 0}
 .item b{font-size:21px}.muted{opacity:.82;font-size:16px}.msg{white-space:pre-wrap;color:#ffe9a8;font-size:18px}
 a{color:#f2c14e}.stat{display:flex;gap:10px}.stat div{flex:1;text-align:center;background:rgba(255,255,255,.08);
-border-radius:14px;padding:12px}.stat b{display:block;font-size:30px;color:#f2c14e}
+border-radius:14px;padding:12px}.stat b{display:block;font-size:30px;color:#f2c14e}body{font-size:21px;background:radial-gradient(900px 500px at 50% -100px,#1d4e89,#071d33)}h2{font-size:30px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.cat,.plat{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border:1px solid rgba(242,193,78,.5);border-radius:18px;padding:18px;font-size:23px;font-weight:800;color:#fff;text-decoration:none}.cat span{display:block;font-size:17px;font-weight:400;opacity:.85}.plat{text-align:center;font-size:20px;padding:16px 6px}.hero{text-align:center;padding:18px 0}.hero .logo{width:120px;height:120px;margin:auto}.hero h1{font-size:46px}
 </style></head><body><main>
 <div class="brand"><span class="logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NovaGate 新星智门标志"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#02040f"/><stop offset=".55" stop-color="#0a1e4a"/><stop offset="1" stop-color="#123a7d"/></linearGradient><radialGradient id="halo" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".3" stop-color="#7dd3fc" stop-opacity=".6"/><stop offset=".65" stop-color="#f2a93b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a93b" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff7cc"/><stop offset=".5" stop-color="#f2c14e"/><stop offset="1" stop-color="#d97706"/></linearGradient><linearGradient id="nova" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#bae6fd"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#g)"/><circle cx="24" cy="26" r="2" fill="#fff"/><circle cx="104" cy="22" r="2.4" fill="#fff"/><circle cx="112" cy="58" r="1.8" fill="#bae6fd"/><circle cx="16" cy="66" r="1.8" fill="#bae6fd"/><circle cx="64" cy="56" r="44" fill="url(#halo)"/><circle cx="64" cy="56" r="40" fill="none" stroke="url(#gold)" stroke-width="7"/><circle cx="64" cy="56" r="40" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="10 14" opacity=".9"/><path d="M64 18 L72 48 L102 56 L72 64 L64 94 L56 64 L26 56 L56 48 Z" fill="url(#nova)"/><circle cx="64" cy="56" r="8" fill="#ffffff"/><path d="M30 116 C30 102 44 96 64 96 C84 96 98 102 98 116" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/><path d="M18 116 H110" stroke="#7dd3fc" stroke-width="5" stroke-linecap="round"/></svg></span><div><h1>NovaGate <span class="gold">新星智门</span></h1><div class="en">NOVAGATE</div></div></div>
 <div class="sub">新星开智门，万象汇一页。个人、商家、生活、学习、娱乐、资讯、服务综合门户：专属网址、重要链接、文章发布，手机上就能管。</div>
@@ -380,6 +399,26 @@ if(opt.body){opt.headers["content-type"]="application/json";opt.body=JSON.string
 var r=await fetch(path,opt);var d=await r.json().catch(function(){return{}});
 if(!d.ok)throw new Error(d.error||"出错了，请重试");return d}
 function v(html){document.getElementById("view").innerHTML=html}
+
+function platformGrid(){var ps=[["github","GitHub"],["google","Google"],["wechat","微信"],["douyin","抖音"],["qq","QQ"],["weibo","微博"],["x","X"],["facebook","Facebook"],["xiaohongshu","小红书"],["xigua","西瓜视频"]];
+return '<div class="card"><h2>各大平台登录</h2><div class="grid">'+ps.map(function(x){return '<a class="plat" href="/api/auth/oauth/'+x[0]+'">'+x[1]+' 登录</a>'}).join("")+'</div><p class="muted">已配置密钥的平台真跳转登录；未开通的点开会如实提示待开通，不假登录。</p></div>'}
+async function homeView(){document.getElementById("nav").style.display="none";
+var cats=[["生活","吃喝玩乐·日常"],["学习","课程·知识·技能"],["娱乐","视频·音乐·游戏"],["资讯","新闻·动态·文章"],["服务","工具·便民·办事"],["商家","店铺·品牌·推广"],["科技","AI·软件·互联网"],["福音","信仰·祝福·分享"]];
+v('<div class="hero"><h2>综合门户 · 万象汇一页</h2><p class="sub">不用登录先逛：分类、主页、文章全展示。登录后建你自己的专属网址。</p>'+
+'<div class="row"><input id="hq" placeholder="搜主页、商家、文章"><button onclick="homeSearch()">搜索</button></div></div>'+
+'<div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\''+c[0]+'\')">'+c[0]+'<span>'+c[1]+'</span></button>'}).join("")+'</div>'+
+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
+'<div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account"><label>密码</label><input id="pw" type="password">'+
+'<button onclick="doLogin()">登录</button><button class="ghost" onclick="authView(\'register\')">注册新账号</button><button class="ghost" onclick="authView(\'reset\')">忘记密码</button></div>');
+try{var d=await api("/api/home");
+document.getElementById("homeData").innerHTML='<div class="stat"><div><b>'+d.stats.pages+'</b>公开主页</div><div><b>'+d.stats.posts+'</b>文章</div><div><b>'+d.stats.users+'</b>用户</div></div>'+
+'<div class="card"><h2>热门主页</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+' · 访问 '+p.views+'</div></div>'}).join(""):"暂无公开主页，注册后第一个建站就是你。")+'</div>'+
+'<div class="card"><h2>最新文章</h2>'+(d.posts.length?d.posts.map(function(p){return '<div class="item"><b>'+esc(p.title)+'</b><div class="muted">'+esc(p.page_title)+' · 阅读 '+p.views+'</div></div>'}).join(""):"暂无文章。")+'</div>';
+}catch(e){document.getElementById("homeData").innerHTML='<div class="card">'+esc(e.message)+'</div>'}}
+function catSearch(c){document.getElementById("hq").value=c;homeSearch()}
+async function homeSearch(){var q=val("hq");var d=await api("/api/discover?q="+encodeURIComponent(q));
+document.getElementById("homeData").innerHTML='<div class="card"><h2>搜索结果</h2>'+(d.pages.length?d.pages.map(function(p){return '<div class="item"><a href="/p/'+esc(p.slug)+'"><b>'+esc(p.title)+'</b></a><div class="muted">'+esc(p.subtitle||"")+'</div></div>'}).join(""):"没找到，换个词或注册建你的主页。")+'</div>'}
+
 function authView(mode){
 document.getElementById("nav").style.display="none";
 if(mode==="reset"){v('<div class="card"><h2>用恢复码找回密码</h2>'+
@@ -484,6 +523,6 @@ function renderAccount(){v('<div class="card"><h2>账号</h2><p>'+esc(me.name)+'
 '<p class="muted">各大平台一键登录需各平台开发者审核开通，当前未开通；手机号+密码+恢复码可完整使用，不花钱。</p></div>')}
 async function changePw(){try{await api("/api/change-password",{method:"POST",body:{
 old_password:val("old"),new_password:val("newpw")}});say("密码已修改")}catch(e){say(e.message)}}
-function logout(){token="";store.del("dengta_token");say("已退出");authView("login")}
-if(token)loadMy();else authView("login");
+function logout(){token="";store.del("dengta_token");say("已退出");homeView()}
+if(token)loadMy();else homeView();
 </script></body></html>`;
