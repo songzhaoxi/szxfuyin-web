@@ -436,7 +436,7 @@ function togglePlugin(id){var ins=installed();var i=ins.indexOf(id);if(i>=0)ins.
 function widgetHtml(id){var now=new Date();
 if(id==="clock")return '<div class="card"><h2 id="clk">'+now.toLocaleTimeString("zh-CN")+'</h2><p>'+now.toLocaleDateString("zh-CN",{weekday:"long",year:"numeric",month:"long",day:"numeric"})+'</p></div>';
 if(id==="calendar"){var y=now.getFullYear(),m=now.getMonth(),first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate(),h='<div class="card"><h2>'+y+'年'+(m+1)+'月</h2><div class="grid" style="grid-template-columns:repeat(7,1fr);text-align:center">';for(var i=0;i<first;i++)h+='<span></span>';for(var d=1;d<=days;d++)h+='<span style="'+(d===now.getDate()?"background:#f2c14e;color:#071d33;border-radius:50%;font-weight:900":"")+'">'+d+'</span>';return h+'</div></div>'}
-if(id==="todo")return '<div class="card"><h2>待办清单</h2><div class="row"><input id="todoIn" placeholder="写一件要做的事"><button onclick="addTodo()">添加</button></div><div id="todoList">'+todoHtml()+'</div></div>';
+if(id==="todo")return '<div class="card"><h2>待办清单</h2><p class="muted">今日待办 · 写下来逐件完成，本机保存</p><div class="row"><input id="todoIn" title="待办标题" aria-label="待办标题" placeholder="写一件要做的事"><button onclick="addTodo()">添加</button></div><div id="todoList">'+todoHtml()+'</div></div>';
 if(id==="notes")return '<div class="card"><h2>备忘录</h2><textarea id="noteTx" placeholder="随手记，自动保存在本机" oninput="store.set(\\'nova_note\\',this.value)">'+esc(store.get("nova_note")||"")+'</textarea></div>';
 if(id==="calc")return '<div class="card"><h2>计算器</h2><div class="row"><input id="calcIn" placeholder="如 128*36+50"><button onclick="doCalc()">计算</button></div><h2 id="calcOut"></h2></div>';
 if(id==="quote"){var q=["一扇智门，汇聚全部世界。","今天也要向前一步。","把重要的事，放在一页里。","综合万象，连接你我。"];return '<div class="card"><h2>每日一句</h2><p style="font-size:26px">'+q[now.getDate()%q.length]+'</p></div>'}
@@ -447,7 +447,7 @@ function todoHtml(){var t=[];try{t=JSON.parse(store.get("nova_todo")||"[]")}catc
 function addTodo(){var v=val("todoIn");if(!v)return;var t=[];try{t=JSON.parse(store.get("nova_todo")||"[]")}catch(e){}t.push(v);store.set("nova_todo",JSON.stringify(t));document.getElementById("todoList").innerHTML=todoHtml()}
 function delTodo(i){var t=JSON.parse(store.get("nova_todo")||"[]");t.splice(i,1);store.set("nova_todo",JSON.stringify(t));document.getElementById("todoList").innerHTML=todoHtml()}
 function doCalc(){try{var v=val("calcIn");if(!/^[0-9+*/.() -]+$/.test(v))throw 0;document.getElementById("calcOut").textContent="= "+Function("return ("+v+")")()}catch(e){document.getElementById("calcOut").textContent="算式不对"}}
-function settingsSection(){return '<div class="sect" id="settings"><h2>主题设置</h2></div><div class="card"><p>字体大小</p><button onclick="setFont(19)">标准</button><button onclick="setFont(21)">大字体</button><button onclick="setFont(24)">特大</button><p>当前模板：'+esc(store.get("nova_tpl")||"深海金")+'</p></div>'}
+function settingsSection(){return '<div class="sect" id="settings"><h2>设置 · 主题设置</h2></div><div class="card"><p>字体大小</p><button onclick="setFont(19)">标准</button><button onclick="setFont(21)">大字体</button><button onclick="setFont(24)">特大</button><p>当前模板：'+esc(store.get("nova_tpl")||"深海金")+'</p><p class="muted">模板、插件、字体都在本机保存，刷新不丢失。</p></div>'}
 function setFont(n){document.body.style.fontSize=n+"px";store.set("nova_font",n);say("字体已调为 "+n)}
 
 async function homeView(){document.getElementById("nav").style.display="none";
@@ -460,8 +460,8 @@ v('<div class="topnav"><a href="#templates">模板</a><a href="#plugins">插件<
 '<div class="widgets"><div class="widget"><b>'+(now.getMonth()+1)+'月'+now.getDate()+'日</b><br>星期'+week+' · 今日门户</div><div class="widget"><b>8大分类</b><br>生活到科技全覆盖</div><div class="widget"><b>10平台</b><br>各大平台登录入口</div><div class="widget"><b>免费建站</b><br>专属网址 · 文章链接</div></div>'+
 '<div class="sect"><h2>综合分类</h2></div><div class="grid">'+cats.map(function(c){return '<button class="cat" onclick="catSearch(\\''+c[0]+'\\')"><i>'+c[1]+'</i><br>'+c[0]+'<span>'+c[2]+'</span></button>'}).join("")+'</div>'+
 '<div class="sect"><h2>精选直达</h2></div><div class="quick">'+quick.map(function(q){return '<a href="'+q[2]+'" target="_blank" rel="noopener">'+q[0]+'<span>'+q[1]+'</span></a>'}).join("")+'</div>'+
-tplSection()+pluginSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
-'<div class="sect"><h2>登录 / 注册</h2></div><div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
+tplSection()+pluginSection()+settingsSection()+'<div id="homeData"><div class="card">加载综合内容…</div></div>'+platformGrid()+
+'<div class="sect" id="login"><h2>登录 / 注册</h2></div><div class="card"><h2>手机号 / 邮箱登录</h2><label>手机号或邮箱</label><input id="account" placeholder="138开头的11位手机号或邮箱"><label>密码</label><input id="pw" type="password" placeholder="至少6位">'+
 '<button onclick="doLogin()">登录进入</button><button class="ghost" onclick="authView(\\'register\\')">注册新账号</button><button class="ghost" onclick="authView(\\'reset\\')">忘记密码</button><p class="muted">注册即建站：专属网址、链接管理、文章发布、访问统计，手机上就能管。恢复码找回密码，不花钱。</p></div>'+
 '<p class="muted" style="text-align:center">NovaGate 新星智门 · © song · 架构蒸馏 Glance / Homepage / Dashy / Homarr，只学板块不复制代码品牌</p>');
 setInterval(function(){var e=document.getElementById("clk");if(e)e.textContent=new Date().toLocaleTimeString("zh-CN")},1000);try{var d=await api("/api/home");
