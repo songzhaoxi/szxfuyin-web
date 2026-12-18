@@ -59,9 +59,12 @@ async function ensureSchema(db) {
       connector_token_hash TEXT DEFAULT '', connector_name TEXT DEFAULT '',
       dsh_reachable INTEGER DEFAULT 0, dsh_http_status INTEGER DEFAULT 0,
       dsh_detail TEXT DEFAULT '', last_heartbeat_at INTEGER DEFAULT 0,
-      paired_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
+      paired_at INTEGER DEFAULT 0, muse_token_hash TEXT DEFAULT '',
+      muse_pair_code_hash TEXT DEFAULT '', muse_pair_expires_at INTEGER DEFAULT 0,
+      muse_last_seen_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS relay_tasks (
       id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
+      from_role TEXT DEFAULT 'xingyu', to_role TEXT DEFAULT 'chief',
       title TEXT DEFAULT '', prompt TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       result TEXT DEFAULT '', error TEXT DEFAULT '',
@@ -70,6 +73,15 @@ async function ensureSchema(db) {
     `CREATE INDEX IF NOT EXISTS idx_relay_tasks_channel ON relay_tasks(channel_id, status, created_at)`,
   ];
   for (const s of stmts) await db.prepare(s).run();
+  // 中继三方通道补列（旧库兼容，已有列时忽略错误）
+  for (const m of [
+    "ALTER TABLE relay_channels ADD COLUMN muse_token_hash TEXT DEFAULT ''",
+    "ALTER TABLE relay_channels ADD COLUMN muse_pair_code_hash TEXT DEFAULT ''",
+    "ALTER TABLE relay_channels ADD COLUMN muse_pair_expires_at INTEGER DEFAULT 0",
+    "ALTER TABLE relay_channels ADD COLUMN muse_last_seen_at INTEGER DEFAULT 0",
+    "ALTER TABLE relay_tasks ADD COLUMN from_role TEXT DEFAULT 'xingyu'",
+    "ALTER TABLE relay_tasks ADD COLUMN to_role TEXT DEFAULT 'chief'",
+  ]) { try { await db.prepare(m).run(); } catch {} }
   schemaReady = true;
 }
 
@@ -204,17 +216,20 @@ main{max-width:720px;margin:0 auto;padding:28px 20px 60px}h1{font-size:32px;line
 }
 
 
-// ---- 星语 <-> DSH Go 出站中继 ----
+// ---- 星语 <-> Chief(DSH Go) <-> Muse 三方出站中继 ----
 // 星语页面是 HTTPS，直连手机本机 http://127.0.0.1:3080 会被浏览器拦截，
-// 且 DSH 本机引擎有会话与 Host/Origin 校验。改走出站中继：连接器在
-// DSH Go 本机环境主动连本服务器（HTTPS）配对/心跳/轮询任务/回传结果。
-// token 与配对码只存 SHA-256 哈希；配对码 10 分钟有效且一次性。
+// 且 DSH 本机引擎有会话与 Host/Origin 校验。改走出站中继：Chief 连接器
+// 在 DSH Go 本机环境主动连本服务器（HTTPS）配对/心跳/轮询/回传；
+// 星语、Chief、Muse 三方都能发任务/消息、接任务、回结果，消息标明
+// from_role/to_role。token 与配对码只存 SHA-256 哈希；配对码 10 分钟
+// 有效且一次性；任务 30 分钟过期。
 const RELAY_CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET,POST,OPTIONS",
   "access-control-allow-headers": "content-type,authorization",
   "access-control-max-age": "86400",
 };
+const RELAY_ROLES = ["xingyu", "chief", "muse"];
 function relayJson(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status, headers: { "content-type": "application/json; charset=utf-8", ...RELAY_CORS } });
@@ -230,19 +245,21 @@ function bearer(req) {
   const h = req.headers.get("authorization") || "";
   return h.startsWith("Bearer ") ? h.slice(7).trim() : "";
 }
-async function relayOwner(db, req, channelId) {
-  const tok = bearer(req);
-  if (!tok || !channelId) return null;
-  const ch = await db.prepare("SELECT * FROM relay_channels WHERE id=?").bind(channelId).first();
-  if (!ch || ch.owner_token_hash !== await sha256(tok)) return null;
-  return ch;
-}
-async function relayConnector(db, req) {
+// 任一参与方鉴权：owner_token=xingyu，connector_token=chief，muse_token=muse
+async function relayAuth(db, req, channelId) {
   const tok = bearer(req);
   if (!tok) return null;
-  return await db.prepare(
-    "SELECT * FROM relay_channels WHERE connector_token_hash=? AND connector_token_hash<>''")
-    .bind(await sha256(tok)).first();
+  const hash = await sha256(tok);
+  let ch = null;
+  if (channelId) ch = await db.prepare("SELECT * FROM relay_channels WHERE id=?").bind(channelId).first();
+  else ch = await db.prepare(
+    "SELECT * FROM relay_channels WHERE (connector_token_hash=? AND connector_token_hash<>'') OR (muse_token_hash=? AND muse_token_hash<>'') OR owner_token_hash=?")
+    .bind(hash, hash, hash).first();
+  if (!ch) return null;
+  if (ch.owner_token_hash === hash) return { ch, role: "xingyu" };
+  if (ch.connector_token_hash && ch.connector_token_hash === hash) return { ch, role: "chief" };
+  if (ch.muse_token_hash && ch.muse_token_hash === hash) return { ch, role: "muse" };
+  return null;
 }
 async function relayExpireTasks(db, channelId) {
   await db.prepare(
@@ -250,7 +267,8 @@ async function relayExpireTasks(db, channelId) {
     .bind(Date.now(), channelId, Date.now()).run();
 }
 function relayTaskView(t) {
-  return { id: t.id, channel_id: t.channel_id, title: t.title, prompt: t.prompt,
+  return { id: t.id, channel_id: t.channel_id, from_role: t.from_role || "xingyu",
+    to_role: t.to_role || "chief", title: t.title, prompt: t.prompt,
     status: t.status, result: t.result, error: t.error,
     created_at: t.created_at, expires_at: t.expires_at,
     claimed_at: t.claimed_at, finished_at: t.finished_at };
@@ -259,90 +277,123 @@ async function handleRelay(req, db, path, url) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: RELAY_CORS });
   const now = Date.now();
 
-  // 星语创建频道 + 配对码
+  // 星语创建频道：owner_token(星语) + Chief 配对码 + Muse 配对码
   if (path === "/api/relay/channels" && req.method === "POST") {
     const id = "ch_" + randHex(9);
     const ownerToken = randHex(32);
-    const code = relayPairCode();
+    const code = relayPairCode(), museCode = relayPairCode();
     const pairExpires = now + 10 * 60 * 1000;
     await db.prepare(
-      "INSERT INTO relay_channels(id,owner_token_hash,pair_code_hash,pair_expires_at,created_at) VALUES(?,?,?,?,?)")
-      .bind(id, await sha256(ownerToken), await sha256(code), pairExpires, now).run();
+      "INSERT INTO relay_channels(id,owner_token_hash,pair_code_hash,pair_expires_at,muse_pair_code_hash,muse_pair_expires_at,created_at) VALUES(?,?,?,?,?,?,?)")
+      .bind(id, await sha256(ownerToken), await sha256(code), pairExpires,
+        await sha256(museCode), pairExpires, now).run();
     return relayJson({ ok: true, channel_id: id, owner_token: ownerToken,
-      pair_code: code, pair_expires_at: pairExpires });
+      pair_code: code, muse_pair_code: museCode, pair_expires_at: pairExpires });
   }
-  // 星语重新生成配对码（owner 鉴权）
+  // 重新生成配对码（星语 owner 鉴权，role=chief|muse）
   const regen = path.match(/^\/api\/relay\/channels\/([\w-]+)\/pair-code$/);
   if (regen && req.method === "POST") {
-    const ch = await relayOwner(db, req, regen[1]);
-    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const auth = await relayAuth(db, req, regen[1]);
+    if (!auth || auth.role !== "xingyu") return relayFail("频道不存在或 owner_token 不正确", 401);
+    const b = await bodyJson(req);
+    const role = b.role === "muse" ? "muse" : "chief";
     const code = relayPairCode();
     const pairExpires = now + 10 * 60 * 1000;
-    await db.prepare("UPDATE relay_channels SET pair_code_hash=?,pair_expires_at=? WHERE id=?")
-      .bind(await sha256(code), pairExpires, ch.id).run();
-    return relayJson({ ok: true, channel_id: ch.id, pair_code: code, pair_expires_at: pairExpires });
+    if (role === "muse")
+      await db.prepare("UPDATE relay_channels SET muse_pair_code_hash=?,muse_pair_expires_at=? WHERE id=?")
+        .bind(await sha256(code), pairExpires, auth.ch.id).run();
+    else
+      await db.prepare("UPDATE relay_channels SET pair_code_hash=?,pair_expires_at=? WHERE id=?")
+        .bind(await sha256(code), pairExpires, auth.ch.id).run();
+    return relayJson({ ok: true, channel_id: auth.ch.id, role, pair_code: code, pair_expires_at: pairExpires });
   }
-  // 连接器用配对码注册（一次性）
+  // Chief 连接器 / Muse 用配对码注册（一次性，按码识别角色）
   if (path === "/api/relay/pair" && req.method === "POST") {
     const b = await bodyJson(req);
     const code = String(b.pair_code || "").trim().toUpperCase();
     if (!code) return relayFail("请填写配对码");
-    const ch = await db.prepare(
+    const hash = await sha256(code);
+    const chiefCh = await db.prepare(
       "SELECT * FROM relay_channels WHERE pair_code_hash=? AND pair_code_hash<>'' AND pair_expires_at>?")
-      .bind(await sha256(code), now).first();
-    if (!ch) return relayFail("配对码不正确或已过期，请在星语里重新生成", 401);
-    const connectorToken = randHex(32);
-    await db.prepare(
-      "UPDATE relay_channels SET connector_token_hash=?,connector_name=?,pair_code_hash='',pair_expires_at=0,paired_at=?,last_heartbeat_at=? WHERE id=?")
-      .bind(await sha256(connectorToken), String(b.connector_name || "DSH Go 本机连接器").slice(0, 60), now, now, ch.id).run();
-    return relayJson({ ok: true, channel_id: ch.id, connector_token: connectorToken });
+      .bind(hash, now).first();
+    if (chiefCh) {
+      const token = randHex(32);
+      await db.prepare(
+        "UPDATE relay_channels SET connector_token_hash=?,connector_name=?,pair_code_hash='',pair_expires_at=0,paired_at=?,last_heartbeat_at=? WHERE id=?")
+        .bind(await sha256(token), String(b.connector_name || "DSH Go 本机连接器").slice(0, 60), now, now, chiefCh.id).run();
+      return relayJson({ ok: true, channel_id: chiefCh.id, role: "chief", connector_token: token });
+    }
+    const museCh = await db.prepare(
+      "SELECT * FROM relay_channels WHERE muse_pair_code_hash=? AND muse_pair_code_hash<>'' AND muse_pair_expires_at>?")
+      .bind(hash, now).first();
+    if (museCh) {
+      const token = randHex(32);
+      await db.prepare(
+        "UPDATE relay_channels SET muse_token_hash=?,muse_pair_code_hash='',muse_pair_expires_at=0,muse_last_seen_at=? WHERE id=?")
+        .bind(await sha256(token), now, museCh.id).run();
+      return relayJson({ ok: true, channel_id: museCh.id, role: "muse", connector_token: token });
+    }
+    return relayFail("配对码不正确或已过期，请在星语里重新生成", 401);
   }
-  // 连接器心跳 + 本机 DSH 探测结果
+  // 心跳：Chief 上报本机 DSH 探测；Muse 上报在线
   if (path === "/api/relay/heartbeat" && req.method === "POST") {
-    const ch = await relayConnector(db, req);
-    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
+    const auth = await relayAuth(db, req, "");
+    if (!auth || auth.role === "xingyu") return relayFail("未配对或 token 不正确", 401);
     const b = await bodyJson(req);
-    const dsh = (b && typeof b.dsh === "object" && b.dsh) || {};
-    await db.prepare(
-      "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=? WHERE id=?")
-      .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
-        String(dsh.detail || "").slice(0, 200), ch.id).run();
-    return relayJson({ ok: true, channel_id: ch.id, server_time: now });
+    if (auth.role === "muse") {
+      await db.prepare("UPDATE relay_channels SET muse_last_seen_at=? WHERE id=?")
+        .bind(now, auth.ch.id).run();
+    } else {
+      const dsh = (b && typeof b.dsh === "object" && b.dsh) || {};
+      await db.prepare(
+        "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=? WHERE id=?")
+        .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
+          String(dsh.detail || "").slice(0, 200), auth.ch.id).run();
+    }
+    return relayJson({ ok: true, channel_id: auth.ch.id, role: auth.role, server_time: now });
   }
-  // 星语查状态
+  // 查三方状态（任一参与方）
   if (path === "/api/relay/status" && req.method === "GET") {
-    const ch = await relayOwner(db, req, url.searchParams.get("channel_id") || "");
-    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const auth = await relayAuth(db, req, url.searchParams.get("channel_id") || "");
+    if (!auth) return relayFail("频道不存在或 token 不正确", 401);
+    const ch = auth.ch;
     const paired = !!ch.connector_token_hash;
     const online = paired && ch.last_heartbeat_at > 0 && now - ch.last_heartbeat_at < 90000;
-    return relayJson({ ok: true, channel_id: ch.id, paired, online,
-      connector_name: ch.connector_name, paired_at: ch.paired_at,
+    const musePaired = !!ch.muse_token_hash;
+    const museOnline = musePaired && ch.muse_last_seen_at > 0 && now - ch.muse_last_seen_at < 15 * 60 * 1000;
+    return relayJson({ ok: true, channel_id: ch.id, your_role: auth.role,
+      paired, online, connector_name: ch.connector_name, paired_at: ch.paired_at,
       last_heartbeat_at: ch.last_heartbeat_at,
       dsh: { reachable: !!ch.dsh_reachable, http_status: ch.dsh_http_status, detail: ch.dsh_detail },
+      muse_paired: musePaired, muse_online: museOnline, muse_last_seen_at: ch.muse_last_seen_at || 0,
       server_time: now });
   }
-  // 星语下发任务
+  // 发任务/消息（任一参与方，to 指定接收方，默认 chief）
   if (path === "/api/relay/tasks" && req.method === "POST") {
     const b = await bodyJson(req);
-    const ch = await relayOwner(db, req, String(b.channel_id || ""));
-    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const auth = await relayAuth(db, req, String(b.channel_id || ""));
+    if (!auth) return relayFail("频道不存在或 token 不正确", 401);
+    const to = RELAY_ROLES.includes(b.to) ? b.to : "chief";
     const prompt = String(b.prompt || "").trim().slice(0, 8000);
     if (!prompt) return relayFail("请填写任务内容");
     const id = "task_" + randHex(9);
     const expires = now + 30 * 60 * 1000;
     await db.prepare(
-      "INSERT INTO relay_tasks(id,channel_id,title,prompt,status,created_at,expires_at) VALUES(?,?,?,?, 'pending',?,?)")
-      .bind(id, ch.id, String(b.title || "").slice(0, 120), prompt, now, expires).run();
-    return relayJson({ ok: true, task_id: id, status: "pending", expires_at: expires });
+      "INSERT INTO relay_tasks(id,channel_id,from_role,to_role,title,prompt,status,created_at,expires_at) VALUES(?,?,?,?,?,?, 'pending',?,?)")
+      .bind(id, auth.ch.id, auth.role, to, String(b.title || "").slice(0, 120), prompt, now, expires).run();
+    return relayJson({ ok: true, task_id: id, from_role: auth.role, to_role: to,
+      status: "pending", expires_at: expires });
   }
-  // 连接器轮询取下一个任务（领取即 running）
+  // 按接收方拉取待办（领取即 running；Muse 定时轮询用这个）
   if (path === "/api/relay/tasks/next" && req.method === "GET") {
-    const ch = await relayConnector(db, req);
-    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
-    await relayExpireTasks(db, ch.id);
+    const auth = await relayAuth(db, req, url.searchParams.get("channel_id") || "");
+    if (!auth) return relayFail("未配对或 token 不正确", 401);
+    if (auth.role === "muse")
+      await db.prepare("UPDATE relay_channels SET muse_last_seen_at=? WHERE id=?").bind(now, auth.ch.id).run();
+    await relayExpireTasks(db, auth.ch.id);
     const t = await db.prepare(
-      "SELECT * FROM relay_tasks WHERE channel_id=? AND status='pending' ORDER BY created_at LIMIT 1")
-      .bind(ch.id).first();
+      "SELECT * FROM relay_tasks WHERE channel_id=? AND to_role=? AND status='pending' ORDER BY created_at LIMIT 1")
+      .bind(auth.ch.id, auth.role).first();
     if (!t) return relayJson({ ok: true, task: null });
     const r = await db.prepare(
       "UPDATE relay_tasks SET status='running',claimed_at=? WHERE id=? AND status='pending'")
@@ -351,30 +402,40 @@ async function handleRelay(req, db, path, url) {
     t.status = "running"; t.claimed_at = now;
     return relayJson({ ok: true, task: relayTaskView(t) });
   }
-  // 连接器回传结果
+  // 回传结果（只有接收方本人能回）
   const resultMatch = path.match(/^\/api\/relay\/tasks\/([\w-]+)\/result$/);
   if (resultMatch && req.method === "POST") {
-    const ch = await relayConnector(db, req);
-    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
+    const auth = await relayAuth(db, req, "");
+    if (!auth) return relayFail("未配对或 token 不正确", 401);
     const b = await bodyJson(req);
     const status = ["done", "failed", "unverified"].includes(b.status) ? b.status : "done";
     const r = await db.prepare(
-      "UPDATE relay_tasks SET status=?,result=?,error=?,finished_at=? WHERE id=? AND channel_id=? AND status IN ('pending','running')")
+      "UPDATE relay_tasks SET status=?,result=?,error=?,finished_at=? WHERE id=? AND channel_id=? AND to_role=? AND status IN ('pending','running')")
       .bind(status, String(b.result || "").slice(0, 20000), String(b.error || "").slice(0, 2000),
-        now, resultMatch[1], ch.id).run();
-    if (!r.meta || r.meta.changes !== 1) return relayFail("任务不存在或已结束", 404);
+        now, resultMatch[1], auth.ch.id, auth.role).run();
+    if (!r.meta || r.meta.changes !== 1) return relayFail("任务不存在、已结束或不是给你的", 404);
     return relayJson({ ok: true, task_id: resultMatch[1], status });
   }
-  // 星语查任务结果
+  // 查任务（任一参与方）
   const taskMatch = path.match(/^\/api\/relay\/tasks\/([\w-]+)$/);
   if (taskMatch && req.method === "GET") {
-    const ch = await relayOwner(db, req, url.searchParams.get("channel_id") || "");
-    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
-    await relayExpireTasks(db, ch.id);
+    const auth = await relayAuth(db, req, url.searchParams.get("channel_id") || "");
+    if (!auth) return relayFail("频道不存在或 token 不正确", 401);
+    await relayExpireTasks(db, auth.ch.id);
     const t = await db.prepare("SELECT * FROM relay_tasks WHERE id=? AND channel_id=?")
-      .bind(taskMatch[1], ch.id).first();
+      .bind(taskMatch[1], auth.ch.id).first();
     if (!t) return relayFail("任务不存在", 404);
     return relayJson({ ok: true, task: relayTaskView(t) });
+  }
+  // 列最近任务（任一参与方，可按 to/from 过滤）
+  if (path === "/api/relay/tasks" && req.method === "GET") {
+    const auth = await relayAuth(db, req, url.searchParams.get("channel_id") || "");
+    if (!auth) return relayFail("频道不存在或 token 不正确", 401);
+    await relayExpireTasks(db, auth.ch.id);
+    const rows = (await db.prepare(
+      "SELECT * FROM relay_tasks WHERE channel_id=? ORDER BY created_at DESC LIMIT 50")
+      .bind(auth.ch.id).all()).results;
+    return relayJson({ ok: true, tasks: rows.map(relayTaskView) });
   }
   return relayFail("未知中继端点", 404);
 }
