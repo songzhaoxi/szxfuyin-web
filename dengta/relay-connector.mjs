@@ -15,6 +15,7 @@
 //   XINGYU_DSH_EXEC_URL  可选：经 Chief 确认的本机任务执行 HTTP 接口。
 //                     设置后任务会 POST {title,prompt} 到该地址并回传响应文本；
 //                     未设置时如实回传 unverified，绝不伪造 Chief 回复。
+//   XINGYU_DSH_EXEC_TOKEN 可选：执行接口的 Bearer token（只存本机环境变量）。
 import { readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ const RELAY_BASE = (process.env.RELAY_BASE || "https://ai.szxfuyin.com").replace
 const DSH_LOCAL_URL = (process.env.DSH_LOCAL_URL || "http://127.0.0.1:3080").replace(/\/$/, "");
 const STATE_FILE = process.env.RELAY_STATE_FILE || join(homedir(), ".xingyu-dsh-relay.json");
 const EXEC_URL = process.env.XINGYU_DSH_EXEC_URL || "";
+const EXEC_TOKEN = process.env.XINGYU_DSH_EXEC_TOKEN || "";
 const TEAM_FILE = process.env.XINGYU_TEAM_FILE || join(homedir(), ".xingyu-team.json");
 const args = process.argv.slice(2);
 const pairIdx = args.indexOf("--pair");
@@ -70,7 +72,8 @@ function loadTeam() {
 async function executeTask(task, dsh) {
   if (EXEC_URL) {
     const res = await fetch(EXEC_URL, { method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json",
+        ...(EXEC_TOKEN ? { authorization: `Bearer ${EXEC_TOKEN}` } : {}) },
       body: JSON.stringify({ title: task.title, prompt: task.prompt }),
       signal: AbortSignal.timeout(120000) });
     const text = await res.text();
