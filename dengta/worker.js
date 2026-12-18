@@ -52,6 +52,22 @@ async function ensureSchema(db) {
     `CREATE TABLE IF NOT EXISTS dengta_checkins (
       user_id INTEGER NOT NULL, day TEXT NOT NULL, points INTEGER NOT NULL,
       created_at INTEGER NOT NULL, PRIMARY KEY(user_id, day))`,
+    // 星语 <-> DSH Go 出站中继（纯新增表，不动现有数据）
+    `CREATE TABLE IF NOT EXISTS relay_channels (
+      id TEXT PRIMARY KEY, owner_token_hash TEXT NOT NULL,
+      pair_code_hash TEXT DEFAULT '', pair_expires_at INTEGER DEFAULT 0,
+      connector_token_hash TEXT DEFAULT '', connector_name TEXT DEFAULT '',
+      dsh_reachable INTEGER DEFAULT 0, dsh_http_status INTEGER DEFAULT 0,
+      dsh_detail TEXT DEFAULT '', last_heartbeat_at INTEGER DEFAULT 0,
+      paired_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS relay_tasks (
+      id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
+      title TEXT DEFAULT '', prompt TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      result TEXT DEFAULT '', error TEXT DEFAULT '',
+      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      claimed_at INTEGER DEFAULT 0, finished_at INTEGER DEFAULT 0)`,
+    `CREATE INDEX IF NOT EXISTS idx_relay_tasks_channel ON relay_tasks(channel_id, status, created_at)`,
   ];
   for (const s of stmts) await db.prepare(s).run();
   schemaReady = true;
@@ -187,6 +203,182 @@ main{max-width:720px;margin:0 auto;padding:28px 20px 60px}h1{font-size:32px;line
 <div class="body">${esc(post.body)}</div></main></body></html>`;
 }
 
+
+// ---- 星语 <-> DSH Go 出站中继 ----
+// 星语页面是 HTTPS，直连手机本机 http://127.0.0.1:3080 会被浏览器拦截，
+// 且 DSH 本机引擎有会话与 Host/Origin 校验。改走出站中继：连接器在
+// DSH Go 本机环境主动连本服务器（HTTPS）配对/心跳/轮询任务/回传结果。
+// token 与配对码只存 SHA-256 哈希；配对码 10 分钟有效且一次性。
+const RELAY_CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET,POST,OPTIONS",
+  "access-control-allow-headers": "content-type,authorization",
+  "access-control-max-age": "86400",
+};
+function relayJson(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status, headers: { "content-type": "application/json; charset=utf-8", ...RELAY_CORS } });
+}
+function relayFail(msg, status = 400) { return relayJson({ ok: false, error: msg }, status); }
+function relayPairCode() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  const t = [...a].map(b => chars[b % chars.length]).join("");
+  return t.slice(0, 4) + "-" + t.slice(4);
+}
+function bearer(req) {
+  const h = req.headers.get("authorization") || "";
+  return h.startsWith("Bearer ") ? h.slice(7).trim() : "";
+}
+async function relayOwner(db, req, channelId) {
+  const tok = bearer(req);
+  if (!tok || !channelId) return null;
+  const ch = await db.prepare("SELECT * FROM relay_channels WHERE id=?").bind(channelId).first();
+  if (!ch || ch.owner_token_hash !== await sha256(tok)) return null;
+  return ch;
+}
+async function relayConnector(db, req) {
+  const tok = bearer(req);
+  if (!tok) return null;
+  return await db.prepare(
+    "SELECT * FROM relay_channels WHERE connector_token_hash=? AND connector_token_hash<>''")
+    .bind(await sha256(tok)).first();
+}
+async function relayExpireTasks(db, channelId) {
+  await db.prepare(
+    "UPDATE relay_tasks SET status='expired', finished_at=? WHERE channel_id=? AND status IN ('pending','running') AND expires_at<?")
+    .bind(Date.now(), channelId, Date.now()).run();
+}
+function relayTaskView(t) {
+  return { id: t.id, channel_id: t.channel_id, title: t.title, prompt: t.prompt,
+    status: t.status, result: t.result, error: t.error,
+    created_at: t.created_at, expires_at: t.expires_at,
+    claimed_at: t.claimed_at, finished_at: t.finished_at };
+}
+async function handleRelay(req, db, path, url) {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: RELAY_CORS });
+  const now = Date.now();
+
+  // 星语创建频道 + 配对码
+  if (path === "/api/relay/channels" && req.method === "POST") {
+    const id = "ch_" + randHex(9);
+    const ownerToken = randHex(32);
+    const code = relayPairCode();
+    const pairExpires = now + 10 * 60 * 1000;
+    await db.prepare(
+      "INSERT INTO relay_channels(id,owner_token_hash,pair_code_hash,pair_expires_at,created_at) VALUES(?,?,?,?,?)")
+      .bind(id, await sha256(ownerToken), await sha256(code), pairExpires, now).run();
+    return relayJson({ ok: true, channel_id: id, owner_token: ownerToken,
+      pair_code: code, pair_expires_at: pairExpires });
+  }
+  // 星语重新生成配对码（owner 鉴权）
+  const regen = path.match(/^\/api\/relay\/channels\/([\w-]+)\/pair-code$/);
+  if (regen && req.method === "POST") {
+    const ch = await relayOwner(db, req, regen[1]);
+    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const code = relayPairCode();
+    const pairExpires = now + 10 * 60 * 1000;
+    await db.prepare("UPDATE relay_channels SET pair_code_hash=?,pair_expires_at=? WHERE id=?")
+      .bind(await sha256(code), pairExpires, ch.id).run();
+    return relayJson({ ok: true, channel_id: ch.id, pair_code: code, pair_expires_at: pairExpires });
+  }
+  // 连接器用配对码注册（一次性）
+  if (path === "/api/relay/pair" && req.method === "POST") {
+    const b = await bodyJson(req);
+    const code = String(b.pair_code || "").trim().toUpperCase();
+    if (!code) return relayFail("请填写配对码");
+    const ch = await db.prepare(
+      "SELECT * FROM relay_channels WHERE pair_code_hash=? AND pair_code_hash<>'' AND pair_expires_at>?")
+      .bind(await sha256(code), now).first();
+    if (!ch) return relayFail("配对码不正确或已过期，请在星语里重新生成", 401);
+    const connectorToken = randHex(32);
+    await db.prepare(
+      "UPDATE relay_channels SET connector_token_hash=?,connector_name=?,pair_code_hash='',pair_expires_at=0,paired_at=?,last_heartbeat_at=? WHERE id=?")
+      .bind(await sha256(connectorToken), String(b.connector_name || "DSH Go 本机连接器").slice(0, 60), now, now, ch.id).run();
+    return relayJson({ ok: true, channel_id: ch.id, connector_token: connectorToken });
+  }
+  // 连接器心跳 + 本机 DSH 探测结果
+  if (path === "/api/relay/heartbeat" && req.method === "POST") {
+    const ch = await relayConnector(db, req);
+    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
+    const b = await bodyJson(req);
+    const dsh = (b && typeof b.dsh === "object" && b.dsh) || {};
+    await db.prepare(
+      "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=? WHERE id=?")
+      .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
+        String(dsh.detail || "").slice(0, 200), ch.id).run();
+    return relayJson({ ok: true, channel_id: ch.id, server_time: now });
+  }
+  // 星语查状态
+  if (path === "/api/relay/status" && req.method === "GET") {
+    const ch = await relayOwner(db, req, url.searchParams.get("channel_id") || "");
+    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const paired = !!ch.connector_token_hash;
+    const online = paired && ch.last_heartbeat_at > 0 && now - ch.last_heartbeat_at < 90000;
+    return relayJson({ ok: true, channel_id: ch.id, paired, online,
+      connector_name: ch.connector_name, paired_at: ch.paired_at,
+      last_heartbeat_at: ch.last_heartbeat_at,
+      dsh: { reachable: !!ch.dsh_reachable, http_status: ch.dsh_http_status, detail: ch.dsh_detail },
+      server_time: now });
+  }
+  // 星语下发任务
+  if (path === "/api/relay/tasks" && req.method === "POST") {
+    const b = await bodyJson(req);
+    const ch = await relayOwner(db, req, String(b.channel_id || ""));
+    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    const prompt = String(b.prompt || "").trim().slice(0, 8000);
+    if (!prompt) return relayFail("请填写任务内容");
+    const id = "task_" + randHex(9);
+    const expires = now + 30 * 60 * 1000;
+    await db.prepare(
+      "INSERT INTO relay_tasks(id,channel_id,title,prompt,status,created_at,expires_at) VALUES(?,?,?,?, 'pending',?,?)")
+      .bind(id, ch.id, String(b.title || "").slice(0, 120), prompt, now, expires).run();
+    return relayJson({ ok: true, task_id: id, status: "pending", expires_at: expires });
+  }
+  // 连接器轮询取下一个任务（领取即 running）
+  if (path === "/api/relay/tasks/next" && req.method === "GET") {
+    const ch = await relayConnector(db, req);
+    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
+    await relayExpireTasks(db, ch.id);
+    const t = await db.prepare(
+      "SELECT * FROM relay_tasks WHERE channel_id=? AND status='pending' ORDER BY created_at LIMIT 1")
+      .bind(ch.id).first();
+    if (!t) return relayJson({ ok: true, task: null });
+    const r = await db.prepare(
+      "UPDATE relay_tasks SET status='running',claimed_at=? WHERE id=? AND status='pending'")
+      .bind(now, t.id).run();
+    if (!r.meta || r.meta.changes !== 1) return relayJson({ ok: true, task: null });
+    t.status = "running"; t.claimed_at = now;
+    return relayJson({ ok: true, task: relayTaskView(t) });
+  }
+  // 连接器回传结果
+  const resultMatch = path.match(/^\/api\/relay\/tasks\/([\w-]+)\/result$/);
+  if (resultMatch && req.method === "POST") {
+    const ch = await relayConnector(db, req);
+    if (!ch) return relayFail("连接器未配对或 token 不正确", 401);
+    const b = await bodyJson(req);
+    const status = ["done", "failed", "unverified"].includes(b.status) ? b.status : "done";
+    const r = await db.prepare(
+      "UPDATE relay_tasks SET status=?,result=?,error=?,finished_at=? WHERE id=? AND channel_id=? AND status IN ('pending','running')")
+      .bind(status, String(b.result || "").slice(0, 20000), String(b.error || "").slice(0, 2000),
+        now, resultMatch[1], ch.id).run();
+    if (!r.meta || r.meta.changes !== 1) return relayFail("任务不存在或已结束", 404);
+    return relayJson({ ok: true, task_id: resultMatch[1], status });
+  }
+  // 星语查任务结果
+  const taskMatch = path.match(/^\/api\/relay\/tasks\/([\w-]+)$/);
+  if (taskMatch && req.method === "GET") {
+    const ch = await relayOwner(db, req, url.searchParams.get("channel_id") || "");
+    if (!ch) return relayFail("频道不存在或 owner_token 不正确", 401);
+    await relayExpireTasks(db, ch.id);
+    const t = await db.prepare("SELECT * FROM relay_tasks WHERE id=? AND channel_id=?")
+      .bind(taskMatch[1], ch.id).first();
+    if (!t) return relayFail("任务不存在", 404);
+    return relayJson({ ok: true, task: relayTaskView(t) });
+  }
+  return relayFail("未知中继端点", 404);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -199,6 +391,7 @@ export default {
     if ((path === "/" || path === "/index.html") && (req.method === "GET" || req.method === "HEAD"))
       return new Response(req.method === "HEAD" ? null : APP_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (path === "/favicon.ico") return new Response(null, { status: 204 });
+    if (path.startsWith("/api/relay/")) return handleRelay(req, db, path, url);
 
     // ---- 账号 ----
     if (path === "/api/register" && req.method === "POST") {
