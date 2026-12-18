@@ -61,7 +61,8 @@ async function ensureSchema(db) {
       dsh_detail TEXT DEFAULT '', last_heartbeat_at INTEGER DEFAULT 0,
       paired_at INTEGER DEFAULT 0, muse_token_hash TEXT DEFAULT '',
       muse_pair_code_hash TEXT DEFAULT '', muse_pair_expires_at INTEGER DEFAULT 0,
-      muse_last_seen_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
+      muse_last_seen_at INTEGER DEFAULT 0, team_json TEXT DEFAULT '[]',
+      team_updated_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS relay_tasks (
       id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
       from_role TEXT DEFAULT 'xingyu', to_role TEXT DEFAULT 'chief',
@@ -81,6 +82,8 @@ async function ensureSchema(db) {
     "ALTER TABLE relay_channels ADD COLUMN muse_last_seen_at INTEGER DEFAULT 0",
     "ALTER TABLE relay_tasks ADD COLUMN from_role TEXT DEFAULT 'xingyu'",
     "ALTER TABLE relay_tasks ADD COLUMN to_role TEXT DEFAULT 'chief'",
+    "ALTER TABLE relay_channels ADD COLUMN team_json TEXT DEFAULT '[]'",
+    "ALTER TABLE relay_channels ADD COLUMN team_updated_at INTEGER DEFAULT 0",
   ]) { try { await db.prepare(m).run(); } catch {} }
   schemaReady = true;
 }
@@ -345,10 +348,25 @@ async function handleRelay(req, db, path, url) {
         .bind(now, auth.ch.id).run();
     } else {
       const dsh = (b && typeof b.dsh === "object" && b.dsh) || {};
-      await db.prepare(
-        "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=? WHERE id=?")
-        .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
-          String(dsh.detail || "").slice(0, 200), auth.ch.id).run();
+      // Chief 团队名单上报（Muse/星语作总管调度，团队状态显示在星语远程页）
+      let teamJson = null;
+      if (Array.isArray(b.team)) {
+        teamJson = JSON.stringify(b.team.slice(0, 50).map(m => ({
+          name: String((m && m.name) || "").slice(0, 60),
+          role: String((m && m.role) || "").slice(0, 60),
+          status: String((m && m.status) || "").slice(0, 60),
+        })).filter(m => m.name));
+      }
+      if (teamJson !== null)
+        await db.prepare(
+          "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=?,team_json=?,team_updated_at=? WHERE id=?")
+          .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
+            String(dsh.detail || "").slice(0, 200), teamJson, now, auth.ch.id).run();
+      else
+        await db.prepare(
+          "UPDATE relay_channels SET last_heartbeat_at=?,dsh_reachable=?,dsh_http_status=?,dsh_detail=? WHERE id=?")
+          .bind(now, dsh.reachable ? 1 : 0, Number(dsh.http_status || 0) | 0,
+            String(dsh.detail || "").slice(0, 200), auth.ch.id).run();
     }
     return relayJson({ ok: true, channel_id: auth.ch.id, role: auth.role, server_time: now });
   }
@@ -366,6 +384,8 @@ async function handleRelay(req, db, path, url) {
       last_heartbeat_at: ch.last_heartbeat_at,
       dsh: { reachable: !!ch.dsh_reachable, http_status: ch.dsh_http_status, detail: ch.dsh_detail },
       muse_paired: musePaired, muse_online: museOnline, muse_last_seen_at: ch.muse_last_seen_at || 0,
+      team: (() => { try { return JSON.parse(ch.team_json || "[]"); } catch { return []; } })(),
+      team_updated_at: ch.team_updated_at || 0,
       server_time: now });
   }
   // 发任务/消息（任一参与方，to 指定接收方，默认 chief）

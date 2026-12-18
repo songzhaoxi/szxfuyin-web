@@ -23,6 +23,7 @@ const RELAY_BASE = (process.env.RELAY_BASE || "https://ai.szxfuyin.com").replace
 const DSH_LOCAL_URL = (process.env.DSH_LOCAL_URL || "http://127.0.0.1:3080").replace(/\/$/, "");
 const STATE_FILE = process.env.RELAY_STATE_FILE || join(homedir(), ".xingyu-dsh-relay.json");
 const EXEC_URL = process.env.XINGYU_DSH_EXEC_URL || "";
+const TEAM_FILE = process.env.XINGYU_TEAM_FILE || join(homedir(), ".xingyu-team.json");
 const args = process.argv.slice(2);
 const pairIdx = args.indexOf("--pair");
 const pairCode = pairIdx >= 0 ? String(args[pairIdx + 1] || "") : (process.env.PAIR_CODE || "");
@@ -56,6 +57,15 @@ async function probeDsh() {
     return { reachable: false, http_status: 0,
       detail: `本机 DSH ${DSH_LOCAL_URL} 无响应：${e && e.cause ? e.cause.code || e.message : e.message}` };
   }
+}
+// Chief 团队名单：读本机 ~/.xingyu-team.json（JSON 数组 [{name,role,status}]，
+// 由 Chief 维护），随心跳上报给星语远程页显示；没有该文件就上报空名单，不编造。
+function loadTeam() {
+  try {
+    const arr = JSON.parse(readFileSync(TEAM_FILE, "utf8"));
+    if (Array.isArray(arr)) return arr.slice(0, 50);
+  } catch {}
+  return [];
 }
 async function executeTask(task, dsh) {
   if (EXEC_URL) {
@@ -93,7 +103,7 @@ async function main() {
   for (;;) {
     const dsh = await probeDsh();
     if (Date.now() - lastHeartbeat >= 20000 || once) {
-      const hb = await relay("/api/relay/heartbeat", { method: "POST", token, body: { dsh } })
+      const hb = await relay("/api/relay/heartbeat", { method: "POST", token, body: { dsh, team: loadTeam() } })
         .catch(e => ({ status: 0, data: { error: e.message } }));
       if (hb.data.ok) { lastHeartbeat = Date.now(); console.log(new Date().toISOString(), "心跳 ok，", dsh.detail); }
       else console.error("心跳失败：", hb.data.error || hb.status);
